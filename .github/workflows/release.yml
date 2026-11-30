@@ -146,16 +146,22 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
+            profile: release-linux
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
+            profile: release-linux
           - target: x86_64-pc-windows-msvc
             os: windows-latest
+            profile: release-windows
           - target: aarch64-pc-windows-msvc
             os: windows-latest
+            profile: release-windows
           - target: x86_64-apple-darwin
             os: macos-latest
+            profile: release-macos
           - target: aarch64-apple-darwin
             os: macos-latest
+            profile: release-macos
 
     steps:
       - name: Checkout
@@ -217,7 +223,7 @@ jobs:
 
       - name: Build Linux ARM64 binary
         if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: cargo build --release --bin compatpy --locked --target aarch64-unknown-linux-gnu
+        run: cargo build --profile ${{ matrix.profile }} --bin compatpy --locked --target aarch64-unknown-linux-gnu
 
       - name: Package Linux ARM64 release
         if: matrix.target == 'aarch64-unknown-linux-gnu'
@@ -226,7 +232,7 @@ jobs:
           set -euo pipefail
 
           mkdir -p release
-          cp target/aarch64-unknown-linux-gnu/release/compatpy \
+          cp target/aarch64-unknown-linux-gnu/${{ matrix.profile }}/compatpy \
             release/compatpy-aarch64-unknown-linux-gnu
           cp LICENSE README.md release/
 
@@ -266,6 +272,7 @@ jobs:
           ref: refs/tags/${{ github.ref_name }}
           token: ${{ github.token }}
           locked: true
+          profile: ${{ matrix.profile }}
           checksum: sha256
           include: LICENSE,README.md
         env:
@@ -299,8 +306,17 @@ jobs:
             cargo wix init
           }
 
+      - name: Build Windows release profile
+        run: cargo build --profile release-windows --locked --bin compatpy
+
+      - name: Prepare Windows MSI binary
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force "target/release" | Out-Null
+          Copy-Item "target/release-windows/compatpy.exe" "target/release/compatpy.exe" -Force
+
       - name: Build MSI
-        run: cargo wix
+        run: cargo wix --no-build
 
       - name: Upload MSI
         shell: powershell

@@ -84,14 +84,24 @@ Or clone the repository and build it locally:
 ```powershell
 git clone https://github.com/oluxid/CompatPy.git
 cd CompatPy
+cargo build
+```
+
+The development build is fast to compile, keeps debug information, and is written to
+`target/debug/`. For an optimized release build, run:
+
+```powershell
 cargo build --release
 ```
 
-The compiled executable will be located in:
+The release build uses maximum optimization with thin link-time optimization and is
+written to `target/release/`.
 
-```text
-target/release/
-```
+Use `cargo run` during development and `cargo run --release` to run the optimized build.
+The release workflow selects an OS-specific profile (`release-linux`,
+`release-windows`, or `release-macos`); each inherits the common `release` settings
+and can be customized independently in `Cargo.toml`. Matching `dev-*` profiles
+are available for development builds.
 
 ## Usage
 
