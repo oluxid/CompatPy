@@ -9,3 +9,4 @@ dist/
 /target/
 .vscode/
 requirements.txt
+pyproject.toml
