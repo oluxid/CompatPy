@@ -1,0 +1,86 @@
+# WEB FRAMEWORKS
+django
+flask
+fastapi
+starlette
+uvicorn[standard]
+gunicorn
+streamlit
+gradio
+
+# HTTP AND NETWORKING
+requests
+httpx
+aiohttp
+urllib3
+websockets
+beautifulsoup4
+lxml
+selenium
+playwright
+
+# DATA PROCESSING
+numpy
+pandas
+polars
+scipy
+sympy
+pillow
+openpyxl
+pyarrow
+
+# MACHINE LEARNING
+scikit-learn
+torch
+torchvision
+transformers
+tokenizers
+datasets
+onnx
+onnxruntime
+
+# DATABASES AND STORAGE
+sqlalchemy
+psycopg[binary]
+pymongo
+redis
+alembic
+motor
+
+# ASYNC AND CONCURRENCY
+anyio
+trio
+async-timeout
+uvloop
+
+# SERIALIZATION AND VALIDATION
+pydantic
+msgpack
+orjson
+PyYAML
+tomli>=2.0
+
+# SECURITY AND CRYPTOGRAPHY
+cryptography
+bcrypt
+PyJWT
+argon2-cffi
+
+# TESTING AND DEVELOPMENT
+pytest
+pytest-cov
+pytest-asyncio
+hypothesis
+coverage
+ruff
+mypy
+black
+
+# CLI AND UTILITIES
+click
+typer
+rich
+tqdm
+python-dotenv
+colorama>=0.4
+packaging
