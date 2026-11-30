@@ -465,4 +465,75 @@ mod tests {
         assert_eq!(candidates[5].status, CompatibilityStatus::Compatible);
         assert_eq!(candidates[2].status, CompatibilityStatus::Unknown);
     }
+
+    #[test]
+    fn incompatible_dependency_takes_precedence_over_unknown() {
+        let analyses = [
+            analysis(
+                dependency("known-incompatible", None),
+                DependencyResolution::NoMatchingRelease,
+            ),
+            analysis(
+                dependency("unknown", None),
+                DependencyResolution::Unknown {
+                    reason: "PyPI request failed".to_owned(),
+                },
+            ),
+        ];
+
+        let candidates = analyze_python_versions(&analyses, None).unwrap();
+
+        for candidate in candidates {
+            assert_eq!(
+                candidate.status,
+                CompatibilityStatus::Incompatible,
+                "known incompatibility must take precedence for Python {}",
+                candidate.python_version
+            );
+            assert!(matches!(
+                candidate.dependencies[0].outcome,
+                CandidateDependencyOutcome::Incompatible { .. }
+            ));
+            assert!(matches!(
+                candidate.dependencies[1].outcome,
+                CandidateDependencyOutcome::Unknown { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn all_non_applicable_dependencies_leave_candidate_compatible() {
+        let analyses = [
+            analysis(
+                dependency("windows-only", Some("sys_platform == 'win32'")),
+                DependencyResolution::Unknown {
+                    reason: "metadata unavailable".to_owned(),
+                },
+            ),
+            analysis(
+                dependency("windows-system-only", Some("platform_system == 'Windows'")),
+                DependencyResolution::NoMatchingRelease,
+            ),
+        ];
+
+        let environment = marker_environment();
+        let candidates = analyze_python_versions(&analyses, Some(&environment)).unwrap();
+
+        for candidate in candidates {
+            assert_eq!(
+                candidate.status,
+                CompatibilityStatus::Compatible,
+                "non-applicable dependencies must not affect Python {}",
+                candidate.python_version
+            );
+            assert!(
+                candidate.dependencies.iter().all(|result| {
+                    matches!(result.outcome, CandidateDependencyOutcome::NotApplicable)
+                }),
+                "every dependency should be marked not applicable for Python {}",
+                candidate.python_version
+            );
+        }
+    }
+
 }
