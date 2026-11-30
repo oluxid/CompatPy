@@ -491,11 +491,11 @@ mod tests {
                 candidate.python_version
             );
             assert!(matches!(
-                candidate.dependencies[0].outcome,
+                &candidate.dependencies[0].outcome,
                 CandidateDependencyOutcome::Incompatible { .. }
             ));
             assert!(matches!(
-                candidate.dependencies[1].outcome,
+                &candidate.dependencies[1].outcome,
                 CandidateDependencyOutcome::Unknown { .. }
             ));
         }
@@ -528,7 +528,7 @@ mod tests {
             );
             assert!(
                 candidate.dependencies.iter().all(|result| {
-                    matches!(result.outcome, CandidateDependencyOutcome::NotApplicable)
+                    matches!(&result.outcome, CandidateDependencyOutcome::NotApplicable)
                 }),
                 "every dependency should be marked not applicable for Python {}",
                 candidate.python_version
