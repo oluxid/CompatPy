@@ -275,45 +275,20 @@ pub fn compatible_python_versions_for_environment(
     Ok(compatible_versions)
 }
 
+
 fn python_version_satisfies(version: &str, requirement: &str) -> bool {
-    requirement
-        .split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .all(|part| satisfies_python_specifier(version, part))
-}
-
-fn satisfies_python_specifier(version: &str, specifier: &str) -> bool {
-    let operators = [">=", "<=", "==", "!=", ">", "<"];
-
-    let (operator, required) = operators
-        .iter()
-        .find_map(|operator| {
-            specifier
-                .strip_prefix(operator)
-                .map(|required| (*operator, required.trim()))
-        })
-        .unwrap_or(("==", specifier.trim()));
-
-    let (Ok(version), Ok(required)) = (
+    let (Ok(version), Ok(specifiers)) = (
         version.parse::<pep440_rs::Version>(),
-        required.parse::<pep440_rs::Version>(),
+        requirement.parse::<pep440_rs::VersionSpecifiers>(),
     ) else {
         return false;
     };
 
-    let comparison = version.cmp(&required);
-
-    match operator {
-        ">=" => comparison != std::cmp::Ordering::Less,
-        "<=" => comparison != std::cmp::Ordering::Greater,
-        "==" => comparison == std::cmp::Ordering::Equal,
-        "!=" => comparison != std::cmp::Ordering::Equal,
-        ">" => comparison == std::cmp::Ordering::Greater,
-        "<" => comparison == std::cmp::Ordering::Less,
-        _ => false,
-    }
+    specifiers
+        .iter()
+        .all(|specifier| specifier.contains(&version))
 }
+
 
 pub(crate) fn is_prerelease(version: &str) -> bool {
     version
