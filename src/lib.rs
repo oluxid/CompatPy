@@ -2545,7 +2545,7 @@ dependencies = ["requests>=2.0", "Flask"]
 
         assert_eq!(
             diagnostic,
-            "warning: requirements/base.txt:7: skipping editable local requirement 'local_package': invalid metadata"
+            "requirements/base.txt:7: skipping editable local requirement 'local_package': invalid metadata"
         );
     }
 

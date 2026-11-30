@@ -1,4 +1,5 @@
 use crate::package_name::normalize_package_name;
+use owo_colors::{OwoColorize, Stream};
 use pep440_rs::Version;
 use pep508_rs::{MarkerEnvironment, Requirement, VerbatimUrl};
 use std::fs;
@@ -508,14 +509,15 @@ fn discover_editable_local_project_metadata(
 ) {
     let pyproject = project_path.join("pyproject.toml");
     if !pyproject.is_file() {
+        let message = local_requirement_diagnostic(
+            source,
+            line_number,
+            project_path,
+            "no pyproject.toml found",
+        );
         eprintln!(
-            "{}",
-            local_requirement_diagnostic(
-                source,
-                line_number,
-                project_path,
-                "no pyproject.toml found"
-            )
+            "{}: {message}",
+            "Warning".if_supports_color(Stream::Stderr, |text| text.yellow().bold().to_string())
         );
         return;
     }
@@ -523,28 +525,31 @@ fn discover_editable_local_project_metadata(
     let contents = match fs::read_to_string(&pyproject) {
         Ok(contents) => contents,
         Err(error) => {
+            let message = local_requirement_diagnostic(
+                source,
+                line_number,
+                project_path,
+                &format!("failed to read metadata: {error}"),
+            );
             eprintln!(
-                "{}",
-                local_requirement_diagnostic(
-                    source,
-                    line_number,
-                    project_path,
-                    &format!("failed to read metadata: {error}")
-                )
+                "{}: {message}",
+                "Warning"
+                    .if_supports_color(Stream::Stderr, |text| { text.yellow().bold().to_string() })
             );
             return;
         }
     };
 
     if let Err(error) = discover_from_pyproject(&contents, &pyproject, dependencies) {
+        let message = local_requirement_diagnostic(
+            source,
+            line_number,
+            project_path,
+            &format!("invalid metadata: {error}"),
+        );
         eprintln!(
-            "{}",
-            local_requirement_diagnostic(
-                source,
-                line_number,
-                project_path,
-                &format!("invalid metadata: {error}")
-            )
+            "{}: {message}",
+            "Warning".if_supports_color(Stream::Stderr, |text| text.yellow().bold().to_string())
         );
     }
 }
@@ -559,7 +564,7 @@ pub(crate) fn local_requirement_diagnostic(
         .map(|line| format!("{}:{line}", source.display()))
         .unwrap_or_else(|| source.display().to_string());
     format!(
-        "warning: {location}: skipping editable local requirement '{}': {cause}",
+        "{location}: skipping editable local requirement '{}': {cause}",
         project_path.display()
     )
 }

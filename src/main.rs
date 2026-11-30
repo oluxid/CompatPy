@@ -1,3 +1,4 @@
+use owo_colors::{OwoColorize, Stream};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -210,7 +211,14 @@ where
                 match select_package_release(&metadata, dependency.specifier.as_deref()) {
                     Ok(selection) => {
                         for warning in &selection.warnings {
-                            let _ = writeln!(stderr, "Warning: {}: {}", dependency.name, warning);
+                            let message = format!("{}: {warning}", dependency.name);
+                            let _ = writeln!(
+                                stderr,
+                                "{}: {message}",
+                                "Warning".if_supports_color(Stream::Stderr, |text| {
+                                    text.yellow().bold().to_string()
+                                })
+                            );
                         }
 
                         match selection.release {
