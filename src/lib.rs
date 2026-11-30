@@ -944,8 +944,7 @@ dependencies = [
         let release = super::PackageRelease {
             version: "0.4.6".to_owned(),
             requires_python: Some(
-                "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,!=3.4.*,!=3.5.*,!=3.6.*,>=2.7"
-                    .to_owned(),
+                "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,!=3.4.*,!=3.5.*,!=3.6.*,>=2.7".to_owned(),
             ),
         };
 

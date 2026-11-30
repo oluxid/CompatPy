@@ -275,7 +275,6 @@ pub fn compatible_python_versions_for_environment(
     Ok(compatible_versions)
 }
 
-
 fn python_version_satisfies(version: &str, requirement: &str) -> bool {
     let (Ok(version), Ok(specifiers)) = (
         version.parse::<pep440_rs::Version>(),
@@ -288,7 +287,6 @@ fn python_version_satisfies(version: &str, requirement: &str) -> bool {
         .iter()
         .all(|specifier| specifier.contains(&version))
 }
-
 
 pub(crate) fn is_prerelease(version: &str) -> bool {
     version
@@ -535,5 +533,4 @@ mod tests {
             );
         }
     }
-
 }
