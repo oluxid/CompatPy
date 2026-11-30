@@ -330,6 +330,27 @@ dependencies = [
         )
     }
 
+    // Verify malformed PyPI response structures return errors instead of panicking.
+
+    #[test]
+    fn rejects_malformed_pypi_metadata_shapes() {
+        let invalid_payloads = [
+            // Required package name is missing from the info object.
+            r#"{"info":{"version":"1.0.0"},"releases":{}}"#,
+            // A release entry must be an array of distribution files.
+            r#"{"info":{"name":"example","version":"1.0.0"},"releases":{"1.0.0":{}}}"#,
+            // requires_python must be a string or null when present.
+            r#"{"info":{"name":"example","version":"1.0.0"},"releases":{"1.0.0":[{"requires_python":42}]}}"#,
+        ];
+
+        for payload in invalid_payloads {
+            assert!(
+                super::parse_pypi_metadata(payload).is_err(),
+                "malformed PyPI payload should be rejected: {payload}"
+            );
+        }
+    }
+
     // Verify selection of exact package version.
 
     #[test]
@@ -906,6 +927,36 @@ dependencies = [
             compatible,
             vec![
                 "3.8".to_owned(),
+                "3.10".to_owned(),
+                "3.11".to_owned(),
+                "3.12".to_owned(),
+                "3.13".to_owned(),
+                "3.14".to_owned(),
+                "3.15".to_owned(),
+            ]
+        );
+    }
+
+    // Verify a real-world Requires-Python expression with several wildcard exclusions.
+
+    #[test]
+    fn handles_colorama_style_compound_python_exclusions() {
+        let release = super::PackageRelease {
+            version: "0.4.6".to_owned(),
+            requires_python: Some(
+                "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,!=3.4.*,!=3.5.*,!=3.6.*,>=2.7"
+                    .to_owned(),
+            ),
+        };
+
+        let compatible = super::compatible_python_versions(&[release]);
+
+        assert_eq!(
+            compatible,
+            vec![
+                "3.7".to_owned(),
+                "3.8".to_owned(),
+                "3.9".to_owned(),
                 "3.10".to_owned(),
                 "3.11".to_owned(),
                 "3.12".to_owned(),
