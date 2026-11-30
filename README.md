@@ -139,6 +139,11 @@ When running a downloaded portable binary directly on Windows:
 
 CompatPy will discover the project's dependencies, inspect their package metadata, and recommend Python versions that satisfy the declared requirements.
 
+The report classifies each supported Python version as compatible, incompatible, or unknown
+and includes each dependency's result and source file. A failed PyPI lookup is reported as
+unknown and never counts as proof of compatibility; available metadata with no release
+matching a declared version constraint is reported as incompatible.
+
 ### Help
 
 ```powershell

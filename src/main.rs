@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::process;
 
 use compatpy::{
-    PackageMetadata, VERSION, compatible_python_versions,
-    compatible_python_versions_for_environment, discover_dependencies, fetch_pypi_metadata,
+    CandidateDependencyOutcome, CompatibilityStatus, DependencyAnalysis, DependencyResolution,
+    PackageMetadata, VERSION, analyze_python_versions, discover_dependencies, fetch_pypi_metadata,
     select_package_release,
 };
 use pep508_rs::{MarkerEnvironment, MarkerEnvironmentBuilder};
@@ -194,7 +194,7 @@ where
     }
 
     let _ = writeln!(stdout, "\nDependencies:");
-    let mut selected_releases = Vec::with_capacity(dependencies.len());
+    let mut dependency_analyses = Vec::with_capacity(dependencies.len());
 
     for dependency in &dependencies {
         let _ = writeln!(
@@ -215,11 +215,17 @@ where
                             release.version,
                             release.requires_python.as_deref().unwrap_or("any")
                         );
-                        selected_releases.push(Some(release.clone()));
+                        dependency_analyses.push(DependencyAnalysis {
+                            dependency: dependency.clone(),
+                            resolution: DependencyResolution::Resolved(release.clone()),
+                        });
                     }
                     Ok(None) => {
                         let _ = writeln!(stdout, "    PyPI: no matching release");
-                        selected_releases.push(None);
+                        dependency_analyses.push(DependencyAnalysis {
+                            dependency: dependency.clone(),
+                            resolution: DependencyResolution::NoMatchingRelease,
+                        });
                     }
                     Err(error) => {
                         let _ = writeln!(stderr, "Error: {error}");
@@ -229,32 +235,66 @@ where
             }
             Err(error) => {
                 let _ = writeln!(stdout, "    PyPI: unavailable ({error})");
-                selected_releases.push(None);
+                dependency_analyses.push(DependencyAnalysis {
+                    dependency: dependency.clone(),
+                    resolution: DependencyResolution::Unknown { reason: error },
+                });
             }
         }
     }
 
-    let compatible_versions = match target_environment {
-        Some((_, environment)) => compatible_python_versions_for_environment(
-            &dependencies,
-            &selected_releases,
-            &environment,
-        ),
-        _ => Ok(compatible_python_versions(
-            &selected_releases.into_iter().flatten().collect::<Vec<_>>(),
-        )),
-    };
+    let analyses = analyze_python_versions(
+        &dependency_analyses,
+        target_environment
+            .as_ref()
+            .map(|(_, environment)| environment),
+    );
 
-    match compatible_versions {
-        Ok(versions) if versions.is_empty() => {
+    match analyses {
+        Ok(candidates) => {
+            let compatible_versions = candidates
+                .iter()
+                .filter(|candidate| candidate.status == CompatibilityStatus::Compatible)
+                .map(|candidate| candidate.python_version.as_str())
+                .collect::<Vec<_>>();
+
             let _ = writeln!(stdout, "\ncompatible Python versions:");
-            let _ = writeln!(stdout, "  None");
-            0
-        }
-        Ok(versions) => {
-            let _ = writeln!(stdout, "\ncompatible Python versions:");
-            for version in versions {
-                let _ = writeln!(stdout, "  {version}");
+            if compatible_versions.is_empty() {
+                let _ = writeln!(stdout, "  None");
+            } else {
+                for version in compatible_versions {
+                    let _ = writeln!(stdout, "  {version}");
+                }
+            }
+
+            let _ = writeln!(stdout, "\nCandidate analysis:");
+            for candidate in candidates {
+                let status = match candidate.status {
+                    CompatibilityStatus::Compatible => "compatible",
+                    CompatibilityStatus::Incompatible => "incompatible",
+                    CompatibilityStatus::Unknown => "unknown",
+                };
+                let _ = writeln!(stdout, "  Python {}: {status}", candidate.python_version);
+
+                for result in candidate.dependencies {
+                    let detail = match result.outcome {
+                        CandidateDependencyOutcome::NotApplicable => {
+                            "not applicable (marker is false)".to_owned()
+                        }
+                        CandidateDependencyOutcome::Resolved { release } => {
+                            format!("resolved release {}", release.version)
+                        }
+                        CandidateDependencyOutcome::Incompatible { reason }
+                        | CandidateDependencyOutcome::Unknown { reason } => reason,
+                    };
+                    let _ = writeln!(
+                        stdout,
+                        "    {} | {} | ({})",
+                        result.dependency.name,
+                        detail,
+                        result.dependency.source.display()
+                    );
+                }
             }
             0
         }
@@ -392,8 +432,7 @@ mod tests {
 
     #[test]
     fn marker_analysis_preserves_unmarked_dependencies_in_candidate_result() {
-        let project =
-            temp_project("example>=1\nconditional; python_version < \"3.10\"\n");
+        let project = temp_project("example>=1\nconditional; python_version < \"3.10\"\n");
         let target = target_environment_file(&project, full_target_json());
         let args = vec![
             project.display().to_string(),
@@ -570,6 +609,61 @@ mod tests {
         assert!(stdout.contains("Target environment: not required"));
         assert!(stdout.contains("  3.12\n"));
         assert!(!stdout.contains("  3.11\n"));
+        assert!(stdout.contains("Python 3.12: compatible"));
+        assert!(stdout.contains("Python 3.11: incompatible"));
+        assert!(stdout.contains("example | resolved release 1.0.0"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn unavailable_metadata_is_reported_as_unknown_with_package_and_source() {
+        let project = temp_project("example>=1\nmissing-package>=1\n");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let status = run(
+            &[project.display().to_string()],
+            &mut stdout,
+            &mut stderr,
+            |name| match name {
+                "example" => Ok(metadata(Some(">=3.12"))),
+                "missing-package" => Err("PyPI lookup failed".to_owned()),
+                _ => panic!("unexpected package lookup: {name}"),
+            },
+        );
+
+        let stdout = String::from_utf8(stdout).unwrap();
+        assert_eq!(status, 0, "{}", String::from_utf8_lossy(&stderr));
+        assert!(stdout.contains("\n  None\n"));
+        assert!(stdout.contains("Python 3.12: unknown"));
+        assert!(stdout.contains("missing-package | PyPI lookup failed"));
+        assert!(stdout.contains(&project.join("requirements.txt").display().to_string()));
+        assert!(!stdout.contains("compatible Python versions:\n  3.12"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn no_matching_release_is_reported_as_incompatible() {
+        let project = temp_project("example>=2\n");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let status = run(
+            &[project.display().to_string()],
+            &mut stdout,
+            &mut stderr,
+            |_| Ok(metadata(None)),
+        );
+
+        let stdout = String::from_utf8(stdout).unwrap();
+        assert_eq!(status, 0, "{}", String::from_utf8_lossy(&stderr));
+        assert!(stdout.contains("PyPI: no matching release"));
+        assert!(stdout.contains("Python 3.7: incompatible"));
+        assert!(stdout.contains("no release matches the declared version constraint >=2"));
+        assert!(stdout.contains("example | no release matches"));
+        assert!(stdout.contains(&project.join("requirements.txt").display().to_string()));
 
         fs::remove_dir_all(project).unwrap();
     }
