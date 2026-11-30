@@ -217,20 +217,20 @@ where
                             Some(release) => {
                                 let _ = writeln!(
                                     stdout,
-                                    "    PyPI: {} | requires Python: {}",
+                                    "    PyPI: highest matching release {} | requires Python: {}",
                                     release.version,
                                     release.requires_python.as_deref().unwrap_or("any")
                                 );
                                 dependency_analyses.push(DependencyAnalysis {
                                     dependency: dependency.clone(),
-                                    resolution: DependencyResolution::Resolved(release.clone()),
+                                    resolution: DependencyResolution::Metadata(metadata.clone()),
                                 });
                             }
                             None => {
                                 let _ = writeln!(stdout, "    PyPI: no matching release");
                                 dependency_analyses.push(DependencyAnalysis {
                                     dependency: dependency.clone(),
-                                    resolution: DependencyResolution::NoMatchingRelease,
+                                    resolution: DependencyResolution::Metadata(metadata.clone()),
                                 });
                             }
                         }

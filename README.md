@@ -104,11 +104,20 @@ CompatPy does not silently assume that the machine running the check is the inte
   "python_version": "3.12",
   "sys_platform": "linux"
 }
-````
+```
 
-The supplied platform and implementation values are used when evaluating markers. For each candidate Python version, CompatPy substitutes that candidate's python_version and python_full_version values before evaluating the marker.
+When running a downloaded portable binary directly on Windows:
 
-If no dependency has an environment marker, the target-environment file is not required.
+```powershell
+.\release\compatpy.exe "C:\path\to\your\project"
+```
+
+CompatPy will discover the project's dependencies, inspect their package metadata, and recommend Python versions that satisfy the declared requirements.
+
+The report classifies each supported Python version as compatible, incompatible, or unknown
+and includes each dependency's result and source file. A failed PyPI lookup is reported as
+unknown and never counts as proof of compatibility; available metadata with no release
+matching a declared version constraint is reported as incompatible.
 
 ### Help and version
 

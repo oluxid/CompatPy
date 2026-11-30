@@ -23,9 +23,11 @@ mod requirements;
 // directly through this crate.
 pub use cli::{Command, VERSION, parse_args};
 pub use compatibility::{
-    CandidateAnalysis, CandidateDependencyOutcome, CandidateDependencyResult, CompatibilityStatus,
+    CandidateAnalysis, CandidateDependencyOutcome, CandidateDependencyResult,
+    CandidatePackageReleaseResolution, CandidatePackageReleaseSelection, CompatibilityStatus,
     DependencyAnalysis, DependencyResolution, PackageReleaseSelection, analyze_python_versions,
     compatible_python_versions, compatible_python_versions_for_environment, select_package_release,
+    select_package_release_for_python,
 };
 pub use dependencies::{Dependency, dependency_applies_to_environment, discover_dependencies};
 pub use pypi::{PackageMetadata, PackageRelease, fetch_pypi_metadata};

@@ -6,6 +6,7 @@ use pep508_rs::MarkerEnvironment;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DependencyResolution {
     Resolved(PackageRelease),
+    Metadata(PackageMetadata),
     NoMatchingRelease,
     Unknown { reason: String },
 }
@@ -28,6 +29,7 @@ pub enum CandidateDependencyOutcome {
 pub struct CandidateDependencyResult {
     pub dependency: Dependency,
     pub outcome: CandidateDependencyOutcome,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +49,19 @@ pub struct CandidateAnalysis {
 #[derive(Debug, PartialEq, Eq)]
 pub struct PackageReleaseSelection<'a> {
     pub release: Option<&'a PackageRelease>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CandidatePackageReleaseResolution<'a> {
+    Resolved(&'a PackageRelease),
+    NoMatchingRelease,
+    Unknown { reason: String },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CandidatePackageReleaseSelection<'a> {
+    pub resolution: CandidatePackageReleaseResolution<'a>,
     pub warnings: Vec<String>,
 }
 
@@ -89,6 +104,106 @@ pub fn select_package_release<'a>(
         .or_else(|| matching.max_by(|left, right| compare_versions(&left.version, &right.version)));
 
     Ok(PackageReleaseSelection { release, warnings })
+}
+
+pub fn select_package_release_for_python<'a>(
+    metadata: &'a PackageMetadata,
+    specifier: Option<&str>,
+    python_version: &str,
+) -> Result<CandidatePackageReleaseSelection<'a>, String> {
+    let validated_specifier = specifier
+        .map(|specifier| parse_package_specifier(specifier).map(|parsed| (specifier, parsed)))
+        .transpose()?;
+    let python_version = python_version
+        .parse::<pep440_rs::Version>()
+        .map_err(|error| format!("Invalid Python version '{python_version}': {error}"))?;
+
+    let mut warnings = Vec::new();
+    let mut stable = Vec::new();
+    let mut prerelease = Vec::new();
+    let mut uncertain = Vec::new();
+
+    for release in &metadata.releases {
+        let version = match release.version.parse::<pep440_rs::Version>() {
+            Ok(version) => version,
+            Err(error) => {
+                warnings.push(format!(
+                    "invalid PyPI release version '{}'; skipping it: {error}",
+                    release.version
+                ));
+                continue;
+            }
+        };
+
+        if validated_specifier.as_ref().is_some_and(|(_, specifiers)| {
+            !specifiers
+                .iter()
+                .all(|specifier| specifier.contains(&version))
+        }) {
+            continue;
+        }
+
+        let eligible = match &release.requires_python {
+            Some(requirement) => match requirement.parse::<pep440_rs::VersionSpecifiers>() {
+                Ok(specifiers) => specifiers
+                    .iter()
+                    .all(|specifier| specifier.contains(&python_version)),
+                Err(error) => {
+                    uncertain.push((release, version, error.to_string()));
+                    continue;
+                }
+            },
+            None => true,
+        };
+
+        if eligible {
+            if version.any_prerelease() {
+                prerelease.push((release, version));
+            } else {
+                stable.push((release, version));
+            }
+        }
+    }
+
+    let selected = stable
+        .iter()
+        .max_by(|(_, left), (_, right)| left.cmp(right))
+        .or_else(|| {
+            prerelease
+                .iter()
+                .max_by(|(_, left), (_, right)| left.cmp(right))
+        });
+
+    let uncertain_release = uncertain
+        .iter()
+        .filter(|(_, version, _)| {
+            selected
+                .map(|(_, selected_version)| {
+                    (!version.any_prerelease(), version)
+                        > (!selected_version.any_prerelease(), selected_version)
+                })
+                .unwrap_or(true)
+        })
+        .max_by(|(_, left, _), (_, right, _)| left.cmp(right));
+
+    let resolution = match uncertain_release {
+        Some((release, _, error)) => CandidatePackageReleaseResolution::Unknown {
+            reason: format!(
+                "release {} has invalid Requires-Python metadata '{}': {error}",
+                release.version,
+                release.requires_python.as_deref().unwrap_or_default()
+            ),
+        },
+        None => match selected {
+            Some((release, _)) => CandidatePackageReleaseResolution::Resolved(release),
+            None => CandidatePackageReleaseResolution::NoMatchingRelease,
+        },
+    };
+
+    Ok(CandidatePackageReleaseSelection {
+        resolution,
+        warnings,
+    })
 }
 
 pub fn compatible_python_versions(releases: &[PackageRelease]) -> Vec<String> {
@@ -155,10 +270,57 @@ fn analyze_candidate(
             None => true,
         };
 
+        let mut warnings = Vec::new();
         let outcome = if !applies {
             CandidateDependencyOutcome::NotApplicable
         } else {
             match &analysis.resolution {
+                DependencyResolution::Metadata(metadata) => {
+                    let selection = select_package_release_for_python(
+                        metadata,
+                        analysis.dependency.specifier.as_deref(),
+                        candidate,
+                    )?;
+                    warnings.extend(selection.warnings);
+                    match selection.resolution {
+                        CandidatePackageReleaseResolution::Resolved(release) => {
+                            CandidateDependencyOutcome::Resolved {
+                                release: release.clone(),
+                            }
+                        }
+                        CandidatePackageReleaseResolution::NoMatchingRelease => {
+                            let matching_release = select_package_release(
+                                metadata,
+                                analysis.dependency.specifier.as_deref(),
+                            )?
+                            .release
+                            .is_some();
+                            let reason = if matching_release {
+                                format!(
+                                    "no release matching {} supports Python {candidate}",
+                                    analysis
+                                        .dependency
+                                        .specifier
+                                        .as_deref()
+                                        .unwrap_or("(any version)")
+                                )
+                            } else {
+                                format!(
+                                    "no release matches the declared version constraint {}",
+                                    analysis
+                                        .dependency
+                                        .specifier
+                                        .as_deref()
+                                        .unwrap_or("(any version)")
+                                )
+                            };
+                            CandidateDependencyOutcome::Incompatible { reason }
+                        }
+                        CandidatePackageReleaseResolution::Unknown { reason } => {
+                            CandidateDependencyOutcome::Unknown { reason }
+                        }
+                    }
+                }
                 DependencyResolution::Resolved(release)
                     if compatible_python_versions(std::slice::from_ref(release))
                         .iter()
@@ -201,6 +363,7 @@ fn analyze_candidate(
         results.push(CandidateDependencyResult {
             dependency: analysis.dependency.clone(),
             outcome,
+            warnings,
         });
     }
 
@@ -336,11 +499,12 @@ fn package_version_satisfies_validated(
 #[cfg(test)]
 mod tests {
     use super::{
-        CandidateDependencyOutcome, CompatibilityStatus, DependencyAnalysis, DependencyResolution,
-        analyze_python_versions,
+        CandidateDependencyOutcome, CandidatePackageReleaseResolution, CompatibilityStatus,
+        DependencyAnalysis, DependencyResolution, analyze_python_versions,
+        select_package_release_for_python,
     };
     use crate::dependencies::Dependency;
-    use crate::pypi::PackageRelease;
+    use crate::pypi::{PackageMetadata, PackageRelease};
     use std::path::PathBuf;
 
     fn dependency(name: &str, marker: Option<&str>) -> Dependency {
@@ -365,6 +529,21 @@ mod tests {
         PackageRelease {
             version: "1.0.0".to_owned(),
             requires_python: requires_python.map(str::to_owned),
+        }
+    }
+
+    fn package_metadata(releases: &[(&str, &str)]) -> PackageMetadata {
+        PackageMetadata {
+            name: "example".to_owned(),
+            latest_version: releases.last().unwrap().0.to_owned(),
+            requires_python: None,
+            releases: releases
+                .iter()
+                .map(|(version, requires_python)| PackageRelease {
+                    version: (*version).to_owned(),
+                    requires_python: Some((*requires_python).to_owned()),
+                })
+                .collect(),
         }
     }
 
@@ -442,6 +621,116 @@ mod tests {
         assert!(matches!(
             &candidates[5].dependencies[0].outcome,
             CandidateDependencyOutcome::Resolved { .. }
+        ));
+        assert!(candidates[5].dependencies[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn selects_newest_eligible_release_independently_for_each_python_candidate() {
+        let mut package = dependency("example-package", None);
+        package.specifier = Some(">=1.0".to_owned());
+        let analyses = [analysis(
+            package,
+            DependencyResolution::Metadata(package_metadata(&[
+                ("1.0.0", ">=3.7"),
+                ("1.5.0", ">=3.8"),
+                ("2.0.0", ">=3.11"),
+            ])),
+        )];
+
+        let candidates = analyze_python_versions(&analyses, None).unwrap();
+        let selected_versions = candidates
+            .iter()
+            .map(|candidate| match &candidate.dependencies[0].outcome {
+                CandidateDependencyOutcome::Resolved { release } => Some(release.version.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            selected_versions,
+            [
+                Some("1.0.0"),
+                Some("1.5.0"),
+                Some("1.5.0"),
+                Some("1.5.0"),
+                Some("2.0.0"),
+                Some("2.0.0"),
+                Some("2.0.0"),
+                Some("2.0.0"),
+                Some("2.0.0"),
+            ]
+        );
+    }
+
+    #[test]
+    fn candidate_selection_respects_the_dependency_version_constraint() {
+        let metadata = package_metadata(&[("1.0.0", ">=3.7"), ("2.0.0", ">=3.7")]);
+
+        let selection =
+            select_package_release_for_python(&metadata, Some(">=1.0,<2.0"), "3.12").unwrap();
+
+        assert!(matches!(
+            selection.resolution,
+            CandidatePackageReleaseResolution::Resolved(release) if release.version == "1.0.0"
+        ));
+    }
+
+    #[test]
+    fn candidate_results_retain_invalid_release_version_warnings_and_select_valid_release() {
+        let mut metadata = package_metadata(&[("1.0.0", ">=3.7")]);
+        metadata.releases.insert(
+            0,
+            PackageRelease {
+                version: "invalid-version".to_owned(),
+                requires_python: None,
+            },
+        );
+        let analyses = [analysis(
+            dependency("example", None),
+            DependencyResolution::Metadata(metadata),
+        )];
+
+        let candidates = analyze_python_versions(&analyses, None).unwrap();
+        let result = &candidates[0].dependencies[0];
+
+        assert_eq!(candidates[0].python_version, "3.7");
+        assert!(matches!(
+            &result.outcome,
+            CandidateDependencyOutcome::Resolved { release } if release.version == "1.0.0"
+        ));
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].contains("invalid PyPI release version 'invalid-version'"));
+    }
+
+    #[test]
+    fn malformed_requires_python_is_unknown_when_it_could_be_the_selected_release() {
+        let mut metadata = package_metadata(&[("1.0.0", ">=3.7")]);
+        metadata.releases[0].requires_python = Some(">=not-a-version".to_owned());
+
+        let selection = select_package_release_for_python(&metadata, Some(">=1.0"), "3.7").unwrap();
+
+        assert!(matches!(
+            selection.resolution,
+            CandidatePackageReleaseResolution::Unknown { .. }
+        ));
+    }
+
+    #[test]
+    fn candidate_selection_prefers_stable_releases_only_when_they_are_eligible() {
+        let metadata = package_metadata(&[("1.0.0", ">=3.12"), ("2.0.0rc1", ">=3.7")]);
+
+        let python_37 = select_package_release_for_python(&metadata, Some(">=1.0"), "3.7").unwrap();
+        let python_312 =
+            select_package_release_for_python(&metadata, Some(">=1.0"), "3.12").unwrap();
+
+        assert!(matches!(
+            python_37.resolution,
+            CandidatePackageReleaseResolution::Resolved(release) if release.version == "2.0.0rc1"
+        ));
+        assert!(matches!(
+            python_312.resolution,
+            CandidatePackageReleaseResolution::Resolved(release) if release.version == "1.0.0"
         ));
     }
 
