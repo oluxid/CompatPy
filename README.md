@@ -1,131 +1,96 @@
 # CompatPy
 
-Find Python versions compatible with your project's dependencies.
+**Find which Python versions satisfy your project's declared dependencies.**
 
-CompatPy analyzes a Python project, checks its dependencies against PyPI metadata, and determines which Python versions are compatible with the dependency requirements.
+CompatPy is a command-line tool written in Rust. It discovers dependencies in a Python project, retrieves package release metadata from [PyPI](https://pypi.org/), and checks the declared requirements against a range of Python versions.
+
+It reports each candidate Python version as **compatible**, **incompatible**, or **unknown**, with per-dependency details explaining the result.
+
+> CompatPy is a metadata-based compatibility checker, not a package installer or a complete dependency resolver. See [How compatibility is evaluated](#how-compatibility-is-evaluated) and [Current scope and limitations](#current-scope-and-limitations).
 
 ## Features
 
-- Discover dependencies from `requirements.txt`
-- Discover dependencies from `pyproject.toml`
-- Normalize dependency names using Python packaging conventions
-- Parse common version constraints and specifier combinations
-- Retrieve package metadata from PyPI
-- Evaluate Python-version compatibility for dependency requirements
-- Handle stable and prerelease package versions
-- Support Python version exclusions
-- Recommend compatible Python versions
-- Provide a simple command-line interface
-
-## Current status
-
-CompatPy is a focused compatibility checker for Python projects. It is useful for common dependency and Python-version checks, but it is not intended to be treated as a full dependency solver or a complete replacement for a production environment resolver.
-
-Useful today:
-- common dependency declarations in `requirements.txt`
-- common dependency declarations in `pyproject.toml`
-- standard specifier parsing for many requirements
-- compatibility checks using published package metadata from PyPI
-
-Known limitations:
-- some advanced requirement forms are still partially supported or under active development
-- direct URL and some VCS-style requirements may be limited or unevenly handled
-- complex dependency graphs and edge-case metadata scenarios may not be fully covered
-- results depend on the dependency metadata available from the packages being analyzed
+- Discover dependencies from supported requirements files and pyproject.toml.
+- Normalize Python package names.
+- Parse version constraints and PEP 508 environment markers.
+- Retrieve release metadata from PyPI.
+- Select a matching package release using PEP 440 version ordering.
+- Check the selected release's Requires-Python metadata.
+- Report compatible, incompatible, and unknown outcomes separately.
+- Show the source file for each discovered dependency.
 
 ## Installation
 
-### Download a release asset
+### Prebuilt binaries
 
-Pre-built release assets are published on the [GitHub Releases](https://github.com/oluxid/CompatPy/releases) page.
+Prebuilt binaries are published on the [GitHub Releases](https://github.com/oluxid/CompatPy/releases) page.
 
-The release workflow builds and uploads binaries for:
+| Platform | Architectures |
+| --- | --- |
+| Linux | x86_64, ARM64 |
+| Windows | x86_64, ARM64 |
+| macOS | x86_64, ARM64 |
 
-- Linux x86_64
-- Linux ARM64
-- Windows x86_64
-- Windows ARM64
-- macOS x86_64
-- macOS ARM64
+A Windows MSI installer is also built for x86_64. Download the asset for your platform from the Releases page. Extract the archive if necessary, then run the compatpy executable.
 
-It also builds a Windows MSI installer for the x86_64 release.
+Example on Windows PowerShell:
 
-Typical asset names look like:
+````powershell
+Expand-Archive .\compatpy-x86_64-pc-windows-msvc.zip -DestinationPath .\compatpy
+.\compatpy\compatpy.exe "C:\path\to\your\project"
+````
 
-```text
-compatpy-x86_64-unknown-linux-gnu.tar.gz
-compatpy-aarch64-unknown-linux-gnu.tar.gz
-compatpy-x86_64-pc-windows-msvc.zip
-compatpy-aarch64-pc-windows-msvc.zip
-compatpy-x86_64-apple-darwin.tar.gz
-compatpy-aarch64-apple-darwin.tar.gz
-compatpy-<version>.msi
-```
+### Install with Cargo
 
-For example, on Windows x86_64 you can download the zip archive or the MSI installer, then run the binary from PowerShell:
+With Rust and Cargo installed, install the published crate:
 
-```powershell
-Expand-Archive compatpy-x86_64-pc-windows-msvc.zip -DestinationPath .\release
-.\release\compatpy.exe "C:\path\to\your\project"
-```
+````sh
+cargo install compatpy
+````
 
-Alternatively, install the MSI and run `compatpy` directly from PowerShell.
+Or install directly from the Git repository:
 
-### From source
-
-If you have Rust installed:
-
-```powershell
+````sh
 cargo install --git https://github.com/oluxid/CompatPy.git
-```
+````
 
-Or clone the repository and build it locally:
+### Build from source
 
-```powershell
+````sh
 git clone https://github.com/oluxid/CompatPy.git
 cd CompatPy
-cargo build
-```
-
-The development build is fast to compile, keeps debug information, and is written to
-`target/debug/`. For an optimized release build, run:
-
-```powershell
 cargo build --release
-```
+````
 
-The release build uses maximum optimization with thin link-time optimization and is
-written to `target/release/`.
-
-Use `cargo run` during development and `cargo run --release` to run the optimized build.
-The release workflow selects an OS-specific profile (`release-linux`,
-`release-windows`, or `release-macos`); each inherits the common `release` settings
-and can be customized independently in `Cargo.toml`. Matching `dev-*` profiles
-are available for development builds.
+The optimized executable is written to target/release/ (target/release/compatpy.exe on Windows).
 
 ## Usage
 
-Pass the root directory of a Python project:
+Pass the root directory of the Python project you want to inspect:
 
-```powershell
-compatpy "C:\path\to\your\project"
-```
+````sh
+compatpy /path/to/project
+````
 
-For requirements with environment markers, provide a JSON file containing
-every standardized PEP 508 target-environment field. CompatPy does not infer
-target values from the machine running the analysis:
+On Windows PowerShell:
 
-```powershell
-compatpy "C:\path\to\your\project" --target-environment .\target.json
-```
+````powershell
+compatpy "C:\path\to\project"
+````
 
-The JSON file must include `implementation_name`,
-`implementation_version`, `os_name`, `platform_machine`,
-`platform_python_implementation`, `platform_release`, `platform_system`,
-`platform_version`, `python_full_version`, `python_version`, and
-`sys_platform`. For example:
+CompatPy scans supported project files, looks up each discovered package on PyPI, and prints a compatibility report.
 
-```json
+### Environment markers
+
+If any discovered dependency contains a PEP 508 environment marker, CompatPy requires an explicit target environment:
+
+````sh
+compatpy /path/to/project --target-environment target.json
+````
+
+CompatPy does not silently assume that the machine running the check is the intended target. The JSON file must provide all eleven standardized PEP 508 environment fields:
+
+````json
 {
   "implementation_name": "cpython",
   "implementation_version": "3.12.0",
@@ -139,121 +104,132 @@ The JSON file must include `implementation_name`,
   "python_version": "3.12",
   "sys_platform": "linux"
 }
-```
+````
 
-When running a downloaded portable binary directly on Windows:
+The supplied platform and implementation values are used when evaluating markers. For each candidate Python version, CompatPy substitutes that candidate's python_version and python_full_version values before evaluating the marker.
 
-```powershell
-.\release\compatpy.exe "C:\path\to\your\project"
-```
+If no dependency has an environment marker, the target-environment file is not required.
 
-CompatPy will discover the project's dependencies, inspect their package metadata, and recommend Python versions that satisfy the declared requirements.
+### Help and version
 
-The report classifies each supported Python version as compatible, incompatible, or unknown
-and includes each dependency's result and source file. A failed PyPI lookup is reported as
-unknown and never counts as proof of compatibility; available metadata with no release
-matching a declared version constraint is reported as incompatible.
-
-### Help
-
-```powershell
+````sh
 compatpy --help
-```
-
-### Version
-
-```powershell
 compatpy --version
-```
+````
 
 ## Supported project files
 
-| File               | Dependency discovery |
-| ------------------ | -------------------- |
-| `requirements.txt` | Yes                  |
-| `pyproject.toml`   | Yes                  |
+CompatPy currently discovers dependencies from these locations:
 
-## How it works
+| Location | What is read |
+| --- | --- |
+| requirements.txt | Requirements in the project root |
+| requirements/*.txt | Immediate .txt files in the requirements directory |
+| pyproject.toml | The project.dependencies array |
+| Editable local project | The project.dependencies array in the local project's pyproject.toml, when found through an editable local-path requirement |
 
-CompatPy follows a simple process:
+For example, this pyproject.toml declaration is supported:
 
-```text
-Python project
-      │
-      ▼
-Discover dependencies
-      │
-      ▼
-Retrieve package metadata
-      │
-      ▼
-Resolve dependency versions
-      │
-      ▼
-Analyze Python compatibility
-      │
-      ▼
-Recommend compatible Python versions
-```
+````toml
+[project]
+dependencies = [
+    "requests>=2.31",
+    "urllib3>=1.26,<3",
+    "typing-extensions; python_version < '3.11'"
+]
+````
 
-The result is based on the compatibility information available from the project's dependencies and their PyPI metadata.
+Requirements are normalized and retain their source-file path in the report. Duplicate requirements are removed when their parsed dependency records are identical.
 
-## Requirements
+## How compatibility is evaluated
 
-### Running a release binary
+CompatPy currently evaluates these Python candidates:
 
-No Rust installation is required when using a pre-built release binary.
+**3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, and 3.15.**
 
-An internet connection is required when CompatPy needs to retrieve package metadata from PyPI.
+For each discovered dependency, CompatPy:
 
-### Building from source
+1. Queries the package's JSON metadata on PyPI.
+2. Parses available release versions using PEP 440.
+3. Selects the highest matching stable release that satisfies the declared version constraint. If there is no matching stable release, it falls back to the highest matching prerelease.
+4. Reads the selected release's Requires-Python metadata.
+5. Checks whether that release allows each candidate Python version.
+6. Evaluates the dependency's environment marker for each candidate, when a target environment was supplied.
 
-Building CompatPy from source requires:
+A candidate's overall status is determined from its applicable dependencies:
 
-- Rust 1.85 or newer
-- Cargo
-- Internet access for retrieving dependencies and PyPI metadata
+| Status | Meaning |
+| --- | --- |
+| **Compatible** | Every applicable dependency has a selected release whose Requires-Python metadata allows the candidate. |
+| **Incompatible** | At least one applicable dependency has no release matching its declared version constraint, or its selected release excludes the candidate Python version. |
+| **Unknown** | No known incompatibility was found, but at least one applicable dependency could not be checked because its PyPI metadata was unavailable. |
+
+A dependency whose marker evaluates to false is reported as **not applicable** for that candidate and does not affect its status.
+
+An unknown result is deliberately not counted as compatible. A known incompatibility takes precedence over an unknown result when determining the candidate's overall status.
+
+## Understanding the report
+
+The output has three main parts:
+
+- **Dependency lookup:** the declared requirement, its source file, and the selected PyPI release or lookup result.
+- **Compatible Python versions:** candidates whose overall status is compatible.
+- **Candidate analysis:** the status of every candidate, followed by the outcome for each dependency.
+
+A failed PyPI request produces an unknown outcome. If PyPI responds successfully but no available release satisfies the declared version constraint, the dependency is incompatible. These are different situations and are reported separately.
+
+## Current scope and limitations
+
+CompatPy is intentionally narrower than a full package manager or environment solver.
+
+- **No transitive dependency resolution:** it checks dependencies discovered in the project's supported declarations. It does not recursively resolve their dependencies.
+- **One selected release per dependency:** CompatPy selects a matching release before checking the Python candidates. It does not independently solve for a different release for each candidate Python version. An older release that might support a candidate is therefore not automatically selected just because the newest matching release excludes it.
+- **PyPI is the metadata source:** lookups require an internet connection and depend on the metadata published by PyPI.
+- **Direct URLs and VCS requirements are not fetched as package sources:** their package names can be parsed, but release metadata is still looked up on PyPI. CompatPy does not inspect a Git repository, URL archive, or local wheel to determine its actual metadata.
+- **Limited requirements-file directives:** pip options and non-editable local paths are not resolved as dependencies. Requirements-file include and constraint directives are not expanded.
+- **Limited pyproject.toml coverage:** only project.dependencies is read. Optional dependencies, dependency groups, Poetry-specific tables, and other tool-specific sections are not currently analyzed.
+- **Fixed candidate range:** the current analysis covers Python 3.7 through 3.15.
+
+The report is an informative metadata check, not a guarantee that installation or execution will succeed. Build backends, operating-system libraries, package build availability, transitive dependencies, and runtime behavior are outside its current analysis.
 
 ## Development
 
-Clone the repository:
+Requirements:
 
-```powershell
-git clone https://github.com/oluxid/CompatPy.git
-cd CompatPy
-```
+- Rust 1.85 or newer
+- Cargo
+- Internet access when running CompatPy against a project, so package metadata can be retrieved from PyPI
 
-Run the test suite:
+Useful commands:
 
-```powershell
+````sh
+# Run the test suite
 cargo test
-```
 
-Build a release binary:
-
-```powershell
-cargo build --release
-```
-
-Format the code:
-
-```powershell
+# Format the code
 cargo fmt
-```
+
+# Check formatting without changing files
+cargo fmt --all -- --check
+
+# Run Clippy
+cargo clippy --all-targets --all-features -- -D warnings
+
+# Build an optimized binary
+cargo build --release
+````
+
+The release workflow validates the version, runs formatting, Clippy and tests, verifies the crate package, builds the supported release targets, and publishes the crate and GitHub Release.
 
 ## Contributing
 
-Want to help improve CompatPy? Pick an item from the roadmap and help move it forward!
+Bug reports, tests, and focused improvements are welcome.
 
-Check the current implementation before starting work.
-For larger changes, open an issue to discuss the proposed approach first.
-Keep changes focused and include tests where appropriate.
-Update the roadmap when a feature is implemented and verified.
-
-Not every roadmap item is a commitment or a release blocker. Contributions, bug reports, tests, and suggestions are all welcome.
+- Check the current implementation and existing issues before starting work.
+- Open an issue to discuss larger changes before implementing them.
+- Include tests for behavior changes where appropriate.
+- Keep documentation aligned with the behavior implemented in the code.
 
 ## License
 
-CompatPy is licensed under the MIT License.
-
-See [`LICENSE`](LICENSE) for the full license text.
+CompatPy is licensed under the [MIT License](LICENSE).
