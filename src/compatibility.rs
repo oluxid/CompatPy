@@ -159,7 +159,10 @@ fn analyze_candidate(
                         reason: format!(
                             "selected release {} requires Python {}",
                             release.version,
-                            release.requires_python.as_deref().unwrap_or("an unsupported version")
+                            release
+                                .requires_python
+                                .as_deref()
+                                .unwrap_or("an unsupported version")
                         ),
                     }
                 }
@@ -175,11 +178,9 @@ fn analyze_candidate(
                         ),
                     }
                 }
-                DependencyResolution::Unknown { reason } => {
-                    CandidateDependencyOutcome::Unknown {
-                        reason: reason.clone(),
-                    }
-                }
+                DependencyResolution::Unknown { reason } => CandidateDependencyOutcome::Unknown {
+                    reason: reason.clone(),
+                },
             }
         };
 
@@ -196,9 +197,10 @@ fn analyze_candidate(
         )
     }) {
         CompatibilityStatus::Incompatible
-    } else if results.iter().any(|result| {
-        matches!(&result.outcome, CandidateDependencyOutcome::Unknown { .. })
-    }) {
+    } else if results
+        .iter()
+        .any(|result| matches!(&result.outcome, CandidateDependencyOutcome::Unknown { .. }))
+    {
         CompatibilityStatus::Unknown
     } else {
         CompatibilityStatus::Compatible
@@ -347,8 +349,8 @@ fn package_version_satisfies_validated(
 #[cfg(test)]
 mod tests {
     use super::{
-        CandidateDependencyOutcome, CompatibilityStatus, DependencyAnalysis,
-        DependencyResolution, analyze_python_versions,
+        CandidateDependencyOutcome, CompatibilityStatus, DependencyAnalysis, DependencyResolution,
+        analyze_python_versions,
     };
     use crate::dependencies::Dependency;
     use crate::pypi::PackageRelease;
@@ -433,7 +435,7 @@ mod tests {
         assert!(candidates.iter().all(|candidate| {
             candidate.status == CompatibilityStatus::Incompatible
                 && matches!(
-                &candidate.dependencies[0].outcome,
+                    &candidate.dependencies[0].outcome,
                     CandidateDependencyOutcome::Incompatible { .. }
                 )
         }));

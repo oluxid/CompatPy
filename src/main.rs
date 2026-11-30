@@ -6,8 +6,8 @@ use std::process;
 
 use compatpy::{
     CandidateDependencyOutcome, CompatibilityStatus, DependencyAnalysis, DependencyResolution,
-    PackageMetadata, VERSION, analyze_python_versions, discover_dependencies,
-    fetch_pypi_metadata, select_package_release,
+    PackageMetadata, VERSION, analyze_python_versions, discover_dependencies, fetch_pypi_metadata,
+    select_package_release,
 };
 use pep508_rs::{MarkerEnvironment, MarkerEnvironmentBuilder};
 use serde::{Deserialize, Serialize};
@@ -432,8 +432,7 @@ mod tests {
 
     #[test]
     fn marker_analysis_preserves_unmarked_dependencies_in_candidate_result() {
-        let project =
-            temp_project("example>=1\nconditional; python_version < \"3.10\"\n");
+        let project = temp_project("example>=1\nconditional; python_version < \"3.10\"\n");
         let target = target_environment_file(&project, full_target_json());
         let args = vec![
             project.display().to_string(),
