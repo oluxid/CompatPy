@@ -44,22 +44,34 @@ pub struct CandidateAnalysis {
     pub dependencies: Vec<CandidateDependencyResult>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct PackageReleaseSelection<'a> {
+    pub release: Option<&'a PackageRelease>,
+    pub warnings: Vec<String>,
+}
+
 pub fn select_package_release<'a>(
     metadata: &'a PackageMetadata,
     specifier: Option<&str>,
-) -> Result<Option<&'a PackageRelease>, String> {
+) -> Result<PackageReleaseSelection<'a>, String> {
     let validated_specifier = specifier
         .map(|specifier| parse_package_specifier(specifier).map(|parsed| (specifier, parsed)))
         .transpose()?;
 
+    let mut valid_releases = Vec::new();
+    let mut warnings = Vec::new();
+
     for release in &metadata.releases {
-        release
-            .version
-            .parse::<pep440_rs::Version>()
-            .map_err(|error| format!("Invalid package version '{}': {error}", release.version))?;
+        match release.version.parse::<pep440_rs::Version>() {
+            Ok(_) => valid_releases.push(release),
+            Err(error) => warnings.push(format!(
+                "invalid PyPI release version '{}'; skipping it: {error}",
+                release.version
+            )),
+        }
     }
 
-    let matching = metadata.releases.iter().filter(|release| {
+    let matching = valid_releases.into_iter().filter(|release| {
         validated_specifier
             .as_ref()
             .map(|(_, specifiers)| {
@@ -73,8 +85,10 @@ pub fn select_package_release<'a>(
         .filter(|release| !is_prerelease(&release.version))
         .max_by(|left, right| compare_versions(&left.version, &right.version));
 
-    Ok(stable
-        .or_else(|| matching.max_by(|left, right| compare_versions(&left.version, &right.version))))
+    let release = stable
+        .or_else(|| matching.max_by(|left, right| compare_versions(&left.version, &right.version)));
+
+    Ok(PackageReleaseSelection { release, warnings })
 }
 
 pub fn compatible_python_versions(releases: &[PackageRelease]) -> Vec<String> {

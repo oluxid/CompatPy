@@ -208,24 +208,32 @@ where
         match fetch_metadata(&dependency.name) {
             Ok(metadata) => {
                 match select_package_release(&metadata, dependency.specifier.as_deref()) {
-                    Ok(Some(release)) => {
-                        let _ = writeln!(
-                            stdout,
-                            "    PyPI: {} | requires Python: {}",
-                            release.version,
-                            release.requires_python.as_deref().unwrap_or("any")
-                        );
-                        dependency_analyses.push(DependencyAnalysis {
-                            dependency: dependency.clone(),
-                            resolution: DependencyResolution::Resolved(release.clone()),
-                        });
-                    }
-                    Ok(None) => {
-                        let _ = writeln!(stdout, "    PyPI: no matching release");
-                        dependency_analyses.push(DependencyAnalysis {
-                            dependency: dependency.clone(),
-                            resolution: DependencyResolution::NoMatchingRelease,
-                        });
+                    Ok(selection) => {
+                        for warning in &selection.warnings {
+                            let _ = writeln!(stderr, "Warning: {}: {}", dependency.name, warning);
+                        }
+
+                        match selection.release {
+                            Some(release) => {
+                                let _ = writeln!(
+                                    stdout,
+                                    "    PyPI: {} | requires Python: {}",
+                                    release.version,
+                                    release.requires_python.as_deref().unwrap_or("any")
+                                );
+                                dependency_analyses.push(DependencyAnalysis {
+                                    dependency: dependency.clone(),
+                                    resolution: DependencyResolution::Resolved(release.clone()),
+                                });
+                            }
+                            None => {
+                                let _ = writeln!(stdout, "    PyPI: no matching release");
+                                dependency_analyses.push(DependencyAnalysis {
+                                    dependency: dependency.clone(),
+                                    resolution: DependencyResolution::NoMatchingRelease,
+                                });
+                            }
+                        }
                     }
                     Err(error) => {
                         let _ = writeln!(stderr, "Error: {error}");
@@ -640,6 +648,40 @@ mod tests {
         assert!(stdout.contains("missing-package | PyPI lookup failed"));
         assert!(stdout.contains(&project.join("requirements.txt").display().to_string()));
         assert!(!stdout.contains("compatible Python versions:\n  3.12"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn invalid_release_warning_goes_to_stderr_and_keeps_no_match_output() {
+        let project = temp_project("example\n");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let status = run(
+            &[project.display().to_string()],
+            &mut stdout,
+            &mut stderr,
+            |name| {
+                Ok(PackageMetadata {
+                    name: name.to_owned(),
+                    latest_version: "1.0rc.invalid".to_owned(),
+                    requires_python: None,
+                    releases: vec![PackageRelease {
+                        version: "1.0rc.invalid".to_owned(),
+                        requires_python: None,
+                    }],
+                })
+            },
+        );
+
+        let stdout = String::from_utf8(stdout).unwrap();
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert_eq!(status, 0, "{stderr}");
+        assert!(stdout.contains("PyPI: no matching release"));
+        assert!(!stdout.contains("Warning:"));
+        assert!(stderr.contains("Warning: example:"));
+        assert!(stderr.contains("1.0rc.invalid"));
 
         fs::remove_dir_all(project).unwrap();
     }

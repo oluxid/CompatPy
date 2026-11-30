@@ -24,8 +24,8 @@ mod requirements;
 pub use cli::{Command, VERSION, parse_args};
 pub use compatibility::{
     CandidateAnalysis, CandidateDependencyOutcome, CandidateDependencyResult, CompatibilityStatus,
-    DependencyAnalysis, DependencyResolution, analyze_python_versions, compatible_python_versions,
-    compatible_python_versions_for_environment, select_package_release,
+    DependencyAnalysis, DependencyResolution, PackageReleaseSelection, analyze_python_versions,
+    compatible_python_versions, compatible_python_versions_for_environment, select_package_release,
 };
 pub use dependencies::{Dependency, dependency_applies_to_environment, discover_dependencies};
 pub use pypi::{PackageMetadata, PackageRelease, fetch_pypi_metadata};
@@ -352,6 +352,7 @@ dependencies = [
 
         let release = select_package_release(&metadata, Some("==0.29.0"))
             .unwrap()
+            .release
             .unwrap();
 
         assert_eq!(release.version, "0.29.0");
@@ -384,6 +385,7 @@ dependencies = [
 
         let release = select_package_release(&metadata, Some(">=1.0,<2.0"))
             .unwrap()
+            .release
             .unwrap();
 
         assert_eq!(release.version, "1.5.0");
@@ -409,7 +411,10 @@ dependencies = [
             ],
         };
 
-        let release = select_package_release(&metadata, None).unwrap().unwrap();
+        let release = select_package_release(&metadata, None)
+            .unwrap()
+            .release
+            .unwrap();
 
         assert_eq!(release.version, "2.0.0");
     }
@@ -436,6 +441,7 @@ dependencies = [
 
         let release = select_package_release(&metadata, Some("==3.9.0"))
             .unwrap()
+            .release
             .unwrap();
 
         assert_eq!(release.version, "3.9.0");
@@ -471,6 +477,7 @@ dependencies = [
 
         let release = select_package_release(&metadata, Some(">=3.8.0"))
             .unwrap()
+            .release
             .unwrap();
 
         assert_eq!(release.version, "4.0.0");
@@ -555,9 +562,34 @@ dependencies = [
                 requires_python: None,
             }],
         };
-        let error = select_package_release(&metadata, None)
-            .expect_err("malformed RC suffix should be rejected");
-        assert!(error.contains("Invalid package version '1.0rc.invalid'"));
+        let selection = select_package_release(&metadata, None).unwrap();
+        assert!(selection.release.is_none());
+        assert_eq!(selection.warnings.len(), 1);
+        assert!(selection.warnings[0].contains("1.0rc.invalid"));
+    }
+
+    #[test]
+    fn skips_invalid_release_and_selects_valid_release() {
+        let metadata = super::PackageMetadata {
+            name: "example".to_owned(),
+            latest_version: "1.1.0".to_owned(),
+            requires_python: None,
+            releases: vec![
+                PackageRelease {
+                    version: "1.0rc.invalid".to_owned(),
+                    requires_python: None,
+                },
+                PackageRelease {
+                    version: "1.1.0".to_owned(),
+                    requires_python: None,
+                },
+            ],
+        };
+
+        let selection = select_package_release(&metadata, None).unwrap();
+        assert_eq!(selection.release.unwrap().version, "1.1.0");
+        assert_eq!(selection.warnings.len(), 1);
+        assert!(selection.warnings[0].contains("1.0rc.invalid"));
     }
 
     // Verify release behavior for candidates order after dev and before final and post.
@@ -643,9 +675,10 @@ dependencies = [
                 requires_python: None,
             }],
         };
-        let error = select_package_release(&metadata, None)
-            .expect_err("malformed alpha suffix should be rejected");
-        assert!(error.contains("Invalid package version '1.0a.invalid'"));
+        let selection = select_package_release(&metadata, None).unwrap();
+        assert!(selection.release.is_none());
+        assert_eq!(selection.warnings.len(), 1);
+        assert!(selection.warnings[0].contains("1.0a.invalid"));
     }
 
     // Verify alpha/beta release behavior for beta versions order across development final and post releases.
@@ -785,6 +818,7 @@ dependencies = [
 
         let selected = select_package_release(&metadata, Some(">=1.0.dev2,<=1.0.dev10"))
             .unwrap()
+            .release
             .expect("matching development release should be selected");
         assert_eq!(selected.version, "1.0.dev10");
     }
@@ -815,6 +849,7 @@ dependencies = [
 
         let release = select_package_release(&metadata, Some(">=2.0.0"))
             .unwrap()
+            .release
             .unwrap();
 
         assert_eq!(release.version, "3.0.0");
@@ -1133,12 +1168,10 @@ dependencies = [
                 requires_python: None,
             }],
         };
-        let error = select_package_release(&metadata, None)
-            .expect_err("malformed release serial should be rejected");
-        assert!(
-            error.contains("Invalid package version '1.0.postinvalid'"),
-            "expected error to identify malformed version, got {error:?}"
-        );
+        let selection = select_package_release(&metadata, None).unwrap();
+        assert!(selection.release.is_none());
+        assert_eq!(selection.warnings.len(), 1);
+        assert!(selection.warnings[0].contains("1.0.postinvalid"));
     }
 
     // Verify support for basic comparison operators.
