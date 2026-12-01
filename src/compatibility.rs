@@ -1,6 +1,7 @@
 use crate::dependencies::{Dependency, dependency_applies_to_python_version};
 use crate::pypi::PackageMetadata;
 use crate::pypi::PackageRelease;
+use pep440_rs::Operator;
 use pep508_rs::MarkerEnvironment;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +57,7 @@ pub struct PackageReleaseSelection<'a> {
 pub enum CandidatePackageReleaseResolution<'a> {
     Resolved(&'a PackageRelease),
     NoMatchingRelease,
+    NoEligibleRelease,
     Unknown { reason: String },
 }
 
@@ -73,12 +75,27 @@ pub fn select_package_release<'a>(
         .map(|specifier| parse_package_specifier(specifier).map(|parsed| (specifier, parsed)))
         .transpose()?;
 
-    let mut valid_releases = Vec::new();
+    let exact_pin = validated_specifier
+        .as_ref()
+        .is_some_and(|(_, specifiers)| is_exact_version_pin(specifiers));
+    let mut matching_releases = Vec::new();
     let mut warnings = Vec::new();
 
     for release in &metadata.releases {
         match release.version.parse::<pep440_rs::Version>() {
-            Ok(_) => valid_releases.push(release),
+            Ok(version) => {
+                if validated_specifier.as_ref().is_some_and(|(_, specifiers)| {
+                    !package_version_satisfies_validated(&release.version, specifiers)
+                }) {
+                    continue;
+                }
+
+                if release.yanked && !exact_pin {
+                    continue;
+                }
+
+                matching_releases.push((release, version));
+            }
             Err(error) => warnings.push(format!(
                 "invalid PyPI release version '{}'; skipping it: {error}",
                 release.version
@@ -86,24 +103,43 @@ pub fn select_package_release<'a>(
         }
     }
 
-    let matching = valid_releases.into_iter().filter(|release| {
-        validated_specifier
-            .as_ref()
-            .map(|(_, specifiers)| {
-                package_version_satisfies_validated(&release.version, specifiers)
-            })
-            .unwrap_or(true)
-    });
-
-    let stable = matching
-        .clone()
-        .filter(|release| !is_prerelease(&release.version))
-        .max_by(|left, right| compare_versions(&left.version, &right.version));
-
+    let stable = matching_releases
+        .iter()
+        .filter(|(_, version)| !version.any_prerelease())
+        .max_by(|left, right| left.1.cmp(&right.1));
     let release = stable
-        .or_else(|| matching.max_by(|left, right| compare_versions(&left.version, &right.version)));
+        .or_else(|| {
+            matching_releases
+                .iter()
+                .max_by(|left, right| compare_versions(&left.0.version, &right.0.version))
+        })
+        .map(|(release, _)| *release);
+
+    if let Some(release) = release.filter(|release| release.yanked) {
+        warnings.push(yanked_release_warning(release));
+    }
 
     Ok(PackageReleaseSelection { release, warnings })
+}
+
+fn is_exact_version_pin(specifiers: &pep440_rs::VersionSpecifiers) -> bool {
+    specifiers.len() == 1
+        && matches!(
+            *specifiers[0].operator(),
+            Operator::Equal | Operator::ExactEqual
+        )
+}
+
+fn yanked_release_warning(release: &PackageRelease) -> String {
+    let reason = release
+        .yanked_reason
+        .as_deref()
+        .map(|reason| format!(": {reason}"))
+        .unwrap_or_default();
+    format!(
+        "selected yanked release {} because it is explicitly pinned{reason}",
+        release.version
+    )
 }
 
 pub fn select_package_release_for_python<'a>(
@@ -117,11 +153,15 @@ pub fn select_package_release_for_python<'a>(
     let python_version = python_version
         .parse::<pep440_rs::Version>()
         .map_err(|error| format!("Invalid Python version '{python_version}': {error}"))?;
+    let exact_pin = validated_specifier
+        .as_ref()
+        .is_some_and(|(_, specifiers)| is_exact_version_pin(specifiers));
 
     let mut warnings = Vec::new();
     let mut stable = Vec::new();
     let mut prerelease = Vec::new();
     let mut uncertain = Vec::new();
+    let mut has_matching_release = false;
 
     for release in &metadata.releases {
         let version = match release.version.parse::<pep440_rs::Version>() {
@@ -140,6 +180,11 @@ pub fn select_package_release_for_python<'a>(
                 .iter()
                 .all(|specifier| specifier.contains(&version))
         }) {
+            continue;
+        }
+
+        has_matching_release = true;
+        if release.yanked && !exact_pin {
             continue;
         }
 
@@ -186,6 +231,12 @@ pub fn select_package_release_for_python<'a>(
         })
         .max_by(|(_, left, _), (_, right, _)| left.cmp(right));
 
+    if let Some((release, _)) = selected {
+        if release.yanked {
+            warnings.push(yanked_release_warning(release));
+        }
+    }
+
     let resolution = match uncertain_release {
         Some((release, _, error)) => CandidatePackageReleaseResolution::Unknown {
             reason: format!(
@@ -196,6 +247,7 @@ pub fn select_package_release_for_python<'a>(
         },
         None => match selected {
             Some((release, _)) => CandidatePackageReleaseResolution::Resolved(release),
+            None if has_matching_release => CandidatePackageReleaseResolution::NoEligibleRelease,
             None => CandidatePackageReleaseResolution::NoMatchingRelease,
         },
     };
@@ -289,32 +341,23 @@ fn analyze_candidate(
                             }
                         }
                         CandidatePackageReleaseResolution::NoMatchingRelease => {
-                            let matching_release = select_package_release(
-                                metadata,
-                                analysis.dependency.specifier.as_deref(),
-                            )?
-                            .release
-                            .is_some();
-                            let reason = if matching_release {
-                                format!(
-                                    "no release matching {} supports Python {candidate}",
-                                    analysis
-                                        .dependency
-                                        .specifier
-                                        .as_deref()
-                                        .unwrap_or("(any version)")
-                                )
-                            } else {
-                                format!(
+                            CandidateDependencyOutcome::Incompatible {
+                                reason: format!(
                                     "no release matches the declared version constraint {}",
                                     analysis
                                         .dependency
                                         .specifier
                                         .as_deref()
                                         .unwrap_or("(any version)")
-                                )
-                            };
-                            CandidateDependencyOutcome::Incompatible { reason }
+                                ),
+                            }
+                        }
+                        CandidatePackageReleaseResolution::NoEligibleRelease => {
+                            CandidateDependencyOutcome::Incompatible {
+                                reason: format!(
+                                    "no matching release is eligible for Python {candidate} under Requires-Python and yanked-release policies"
+                                ),
+                            }
                         }
                         CandidatePackageReleaseResolution::Unknown { reason } => {
                             CandidateDependencyOutcome::Unknown { reason }
@@ -451,12 +494,6 @@ fn python_version_satisfies(version: &str, requirement: &str) -> bool {
         .all(|specifier| specifier.contains(&version))
 }
 
-pub(crate) fn is_prerelease(version: &str) -> bool {
-    version
-        .parse::<pep440_rs::Version>()
-        .is_ok_and(|parsed| parsed.any_prerelease())
-}
-
 pub(crate) fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
     match (
         left.parse::<pep440_rs::Version>(),
@@ -500,7 +537,7 @@ fn package_version_satisfies_validated(
 mod tests {
     use super::{
         CandidateDependencyOutcome, CandidatePackageReleaseResolution, CompatibilityStatus,
-        DependencyAnalysis, DependencyResolution, analyze_python_versions,
+        DependencyAnalysis, DependencyResolution, analyze_python_versions, select_package_release,
         select_package_release_for_python,
     };
     use crate::dependencies::Dependency;
@@ -529,6 +566,8 @@ mod tests {
         PackageRelease {
             version: "1.0.0".to_owned(),
             requires_python: requires_python.map(str::to_owned),
+            yanked: false,
+            yanked_reason: None,
         }
     }
 
@@ -542,6 +581,8 @@ mod tests {
                 .map(|(version, requires_python)| PackageRelease {
                     version: (*version).to_owned(),
                     requires_python: Some((*requires_python).to_owned()),
+                    yanked: false,
+                    yanked_reason: None,
                 })
                 .collect(),
         }
@@ -661,6 +702,12 @@ mod tests {
                 Some("2.0.0"),
             ]
         );
+        assert!(matches!(
+            &candidates[2].dependencies[0].outcome,
+            CandidateDependencyOutcome::Resolved { release }
+                if release.version == "1.5.0"
+                    && release.requires_python.as_deref() == Some(">=3.8")
+        ));
     }
 
     #[test]
@@ -677,6 +724,70 @@ mod tests {
     }
 
     #[test]
+    fn yanked_releases_are_skipped_unless_the_dependency_is_exactly_pinned() {
+        let mut metadata = package_metadata(&[("1.0.0", ">=3.7"), ("2.0.0", ">=3.7")]);
+        metadata.releases[1].yanked = true;
+        metadata.releases[1].yanked_reason = Some("critical regression".to_owned());
+
+        let ranged = select_package_release_for_python(&metadata, Some(">=1.0"), "3.12").unwrap();
+        assert!(matches!(
+            ranged.resolution,
+            CandidatePackageReleaseResolution::Resolved(release) if release.version == "1.0.0"
+        ));
+        assert!(ranged.warnings.is_empty());
+
+        let global = select_package_release(&metadata, Some(">=1.0")).unwrap();
+        assert_eq!(global.release.unwrap().version, "1.0.0");
+
+        let pinned = select_package_release_for_python(&metadata, Some("==2.0.0"), "3.12").unwrap();
+        assert!(matches!(
+            pinned.resolution,
+            CandidatePackageReleaseResolution::Resolved(release) if release.version == "2.0.0"
+        ));
+        assert!(pinned.warnings.iter().any(|warning| {
+            warning.contains("yanked release 2.0.0") && warning.contains("critical regression")
+        }));
+
+        let exact_equal =
+            select_package_release_for_python(&metadata, Some("===2.0.0"), "3.12").unwrap();
+        assert!(matches!(
+            exact_equal.resolution,
+            CandidatePackageReleaseResolution::Resolved(release) if release.version == "2.0.0"
+        ));
+
+        let mut yanked_only = package_metadata(&[("2.0.0", ">=3.7")]);
+        yanked_only.releases[0].yanked = true;
+        let no_eligible =
+            select_package_release_for_python(&yanked_only, Some(">=1.0"), "3.12").unwrap();
+        assert_eq!(
+            no_eligible.resolution,
+            CandidatePackageReleaseResolution::NoEligibleRelease
+        );
+    }
+
+    #[test]
+    fn no_python_eligible_release_is_incompatible_not_unknown() {
+        let metadata = package_metadata(&[("2.0.0", ">=3.12")]);
+        let selection = select_package_release_for_python(&metadata, Some(">=1.0"), "3.7").unwrap();
+        assert_eq!(
+            selection.resolution,
+            CandidatePackageReleaseResolution::NoEligibleRelease
+        );
+
+        let analyses = [analysis(
+            dependency("example", None),
+            DependencyResolution::Metadata(metadata),
+        )];
+        let candidates = analyze_python_versions(&analyses, None).unwrap();
+        assert_eq!(candidates[0].status, CompatibilityStatus::Incompatible);
+        assert!(matches!(
+            &candidates[0].dependencies[0].outcome,
+            CandidateDependencyOutcome::Incompatible { reason }
+                if reason.contains("no matching release is eligible")
+        ));
+    }
+
+    #[test]
     fn candidate_results_retain_invalid_release_version_warnings_and_select_valid_release() {
         let mut metadata = package_metadata(&[("1.0.0", ">=3.7")]);
         metadata.releases.insert(
@@ -684,6 +795,8 @@ mod tests {
             PackageRelease {
                 version: "invalid-version".to_owned(),
                 requires_python: None,
+                yanked: false,
+                yanked_reason: None,
             },
         );
         let analyses = [analysis(

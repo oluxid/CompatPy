@@ -225,7 +225,7 @@ where
                             Some(release) => {
                                 let _ = writeln!(
                                     stdout,
-                                    "    PyPI: highest matching release {} | requires Python: {}",
+                                    "    PyPI: highest version-constraint match {} | requires Python: {}",
                                     release.version,
                                     release.requires_python.as_deref().unwrap_or("any")
                                 );
@@ -235,7 +235,10 @@ where
                                 });
                             }
                             None => {
-                                let _ = writeln!(stdout, "    PyPI: no matching release");
+                                let _ = writeln!(
+                                    stdout,
+                                    "    PyPI: no matching release is eligible for the version constraint"
+                                );
                                 dependency_analyses.push(DependencyAnalysis {
                                     dependency: dependency.clone(),
                                     resolution: DependencyResolution::Metadata(metadata.clone()),
@@ -298,7 +301,19 @@ where
                             "not applicable (marker is false)".to_owned()
                         }
                         CandidateDependencyOutcome::Resolved { release } => {
-                            format!("resolved release {}", release.version)
+                            let mut detail = format!(
+                                "resolved release {} (Requires-Python: {})",
+                                release.version,
+                                release.requires_python.as_deref().unwrap_or("any")
+                            );
+                            if release.yanked {
+                                detail.push_str(" [yanked; explicitly pinned");
+                                if let Some(reason) = release.yanked_reason.as_deref() {
+                                    detail.push_str(&format!(": {reason}"));
+                                }
+                                detail.push(']');
+                            }
+                            detail
                         }
                         CandidateDependencyOutcome::Incompatible { reason }
                         | CandidateDependencyOutcome::Unknown { reason } => reason,
@@ -414,6 +429,8 @@ mod tests {
             releases: vec![PackageRelease {
                 version: "1.0.0".to_owned(),
                 requires_python: requires_python.map(str::to_owned),
+                yanked: false,
+                yanked_reason: None,
             }],
         }
     }
@@ -470,6 +487,8 @@ mod tests {
                     } else {
                         Some(">=3.7".to_owned())
                     },
+                    yanked: false,
+                    yanked_reason: None,
                 }],
             })
         });
@@ -678,6 +697,8 @@ mod tests {
                     releases: vec![PackageRelease {
                         version: "1.0rc.invalid".to_owned(),
                         requires_python: None,
+                        yanked: false,
+                        yanked_reason: None,
                     }],
                 })
             },
@@ -690,6 +711,51 @@ mod tests {
         assert!(!stdout.contains("Warning:"));
         assert!(stderr.contains("Warning: example:"));
         assert!(stderr.contains("1.0rc.invalid"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn exact_pinned_yanked_release_is_reported_with_its_reason() {
+        let project = temp_project("example==2.0.0\n");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let status = run(
+            &[project.display().to_string()],
+            &mut stdout,
+            &mut stderr,
+            |name| {
+                Ok(PackageMetadata {
+                    name: name.to_owned(),
+                    latest_version: "2.0.0".to_owned(),
+                    requires_python: None,
+                    releases: vec![
+                        PackageRelease {
+                            version: "1.0.0".to_owned(),
+                            requires_python: Some(">=3.7".to_owned()),
+                            yanked: false,
+                            yanked_reason: None,
+                        },
+                        PackageRelease {
+                            version: "2.0.0".to_owned(),
+                            requires_python: Some(">=3.7".to_owned()),
+                            yanked: true,
+                            yanked_reason: Some("critical regression".to_owned()),
+                        },
+                    ],
+                })
+            },
+        );
+
+        let stdout = String::from_utf8(stdout).unwrap();
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert_eq!(status, 0, "{stderr}");
+        assert!(stderr.contains("selected yanked release 2.0.0"));
+        assert!(stderr.contains("critical regression"));
+        assert!(stdout.contains(
+            "resolved release 2.0.0 (Requires-Python: >=3.7) [yanked; explicitly pinned: critical regression]"
+        ));
 
         fs::remove_dir_all(project).unwrap();
     }

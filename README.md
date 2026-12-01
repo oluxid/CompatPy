@@ -160,18 +160,20 @@ For each discovered dependency, CompatPy:
 
 1. Queries the package's JSON metadata on PyPI.
 2. Parses available release versions using PEP 440.
-3. Selects the highest matching stable release that satisfies the declared version constraint. If there is no matching stable release, it falls back to the highest matching prerelease.
-4. Reads the selected release's Requires-Python metadata.
-5. Checks whether that release allows each candidate Python version.
+3. For each Python candidate, filters releases by the declared version constraint and that release's Requires-Python metadata.
+4. Ignores releases whose files are all yanked, except when the dependency is explicitly pinned with `==` or `===`. A pinned yanked release is reported with a warning and its yank reason when available.
+5. Selects the highest eligible stable release; if none is eligible, it falls back to the highest eligible prerelease.
 6. Evaluates the dependency's environment marker for each candidate, when a target environment was supplied.
+
+A release version is considered yanked only when all of its distribution files are yanked. A yanked release is not used to satisfy a range or an unpinned requirement.
 
 A candidate's overall status is determined from its applicable dependencies:
 
 | Status | Meaning |
 | --- | --- |
-| **Compatible** | Every applicable dependency has a selected release whose Requires-Python metadata allows the candidate. |
-| **Incompatible** | At least one applicable dependency has no release matching its declared version constraint, or its selected release excludes the candidate Python version. |
-| **Unknown** | No known incompatibility was found, but at least one applicable dependency could not be checked because its PyPI metadata was unavailable. |
+| **Compatible** | Every applicable dependency has an eligible selected release whose Requires-Python metadata allows the candidate. |
+| **Incompatible** | At least one applicable dependency has no release matching its declared version constraint, or no matching release is eligible for the candidate. |
+| **Unknown** | No known incompatibility was found, but at least one applicable dependency could not be checked because its PyPI metadata was unavailable or malformed Requires-Python metadata could affect release selection. |
 
 A dependency whose marker evaluates to false is reported as **not applicable** for that candidate and does not affect its status.
 
@@ -185,14 +187,16 @@ The output has three main parts:
 - **Compatible Python versions:** candidates whose overall status is compatible.
 - **Candidate analysis:** the status of every candidate, followed by the outcome for each dependency.
 
-A failed PyPI request produces an unknown outcome. If PyPI responds successfully but no available release satisfies the declared version constraint, the dependency is incompatible. These are different situations and are reported separately.
+A failed PyPI request produces an unknown outcome. If PyPI responds successfully but no matching release is eligible for a candidate because of the version constraint, Requires-Python, or yanked-release policy, the dependency is incompatible. These situations are reported separately.
+
+The dependency lookup line is an overview of the highest version-constraint match. Candidate analysis reports the release actually selected for each Python version, including its Requires-Python value.
 
 ## Current scope and limitations
 
 CompatPy is intentionally narrower than a full package manager or environment solver.
 
 - **No transitive dependency resolution:** it checks dependencies discovered in the project's supported declarations. It does not recursively resolve their dependencies.
-- **One selected release per dependency:** CompatPy selects a matching release before checking the Python candidates. It does not independently solve for a different release for each candidate Python version. An older release that might support a candidate is therefore not automatically selected just because the newest matching release excludes it.
+- **Direct dependencies only:** CompatPy selects the newest eligible release separately for each Python candidate, but does not recursively resolve transitive dependencies or backtrack across dependency conflicts.
 - **PyPI is the metadata source:** lookups require an internet connection and depend on the metadata published by PyPI.
 - **Direct URLs and VCS requirements are not fetched as package sources:** their package names can be parsed, but release metadata is still looked up on PyPI. CompatPy does not inspect a Git repository, URL archive, or local wheel to determine its actual metadata.
 - **Limited requirements-file directives:** pip options and non-editable local paths are not resolved as dependencies. Requirements-file include and constraint directives are not expanded.

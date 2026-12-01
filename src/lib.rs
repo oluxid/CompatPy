@@ -323,13 +323,67 @@ dependencies = [
                 super::PackageRelease {
                     version: "1.0.0".to_owned(),
                     requires_python: Some(">=3.7".to_owned()),
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "2.0.0".to_owned(),
                     requires_python: Some(">=3.9".to_owned()),
+                    yanked: false,
+                    yanked_reason: None,
                 },
             ]
         )
+    }
+
+    #[test]
+    fn parses_yanked_state_only_when_all_release_files_are_yanked() {
+        let json = r#"
+        {
+            "info": {
+                "name": "example",
+                "version": "1.2.0"
+            },
+            "releases": {
+                "1.0.0": [
+                    {"yanked": true, "yanked_reason": "withdrawn"},
+                    {"yanked": true}
+                ],
+                "1.1.0": [
+                    {"yanked": true, "yanked_reason": "withdrawn"},
+                    {"yanked": false}
+                ],
+                "1.2.0": [
+                    {}
+                ]
+            }
+        }
+        "#;
+
+        let metadata = super::parse_pypi_metadata(json).unwrap();
+        let all_yanked = metadata
+            .releases
+            .iter()
+            .find(|release| release.version == "1.0.0")
+            .unwrap();
+        assert!(all_yanked.yanked);
+        assert_eq!(all_yanked.yanked_reason.as_deref(), Some("withdrawn"));
+
+        let partly_yanked = metadata
+            .releases
+            .iter()
+            .find(|release| release.version == "1.1.0")
+            .unwrap();
+        assert!(!partly_yanked.yanked);
+        assert_eq!(partly_yanked.yanked_reason, None);
+
+        let legacy = metadata
+            .releases
+            .iter()
+            .find(|release| release.version == "1.2.0")
+            .unwrap();
+        assert!(!legacy.yanked);
+        assert_eq!(legacy.yanked_reason, None);
     }
 
     // Verify malformed PyPI response structures return errors instead of panicking.
@@ -365,10 +419,14 @@ dependencies = [
                 super::PackageRelease {
                     version: "0.29.0".to_owned(),
                     requires_python: Some(">=3.8".to_owned()),
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "0.54.0".to_owned(),
                     requires_python: Some(">=3.10".to_owned()),
+                    yanked: false,
+                    yanked_reason: None,
                 },
             ],
         };
@@ -394,14 +452,20 @@ dependencies = [
                 super::PackageRelease {
                     version: "1.0.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "1.5.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "2.0.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
             ],
         };
@@ -426,10 +490,14 @@ dependencies = [
                 super::PackageRelease {
                     version: "1.0.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "2.0.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
             ],
         };
@@ -454,10 +522,14 @@ dependencies = [
                 super::PackageRelease {
                     version: "3.9.0rc2".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "3.9.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
             ],
         };
@@ -482,18 +554,26 @@ dependencies = [
                 super::PackageRelease {
                     version: "3.9.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "3.9.0rc2".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "4.0.0a1".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "4.0.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
             ],
         };
@@ -583,6 +663,8 @@ dependencies = [
             releases: vec![PackageRelease {
                 version: "1.0rc.invalid".to_owned(),
                 requires_python: None,
+                yanked: false,
+                yanked_reason: None,
             }],
         };
         let selection = select_package_release(&metadata, None).unwrap();
@@ -601,10 +683,14 @@ dependencies = [
                 PackageRelease {
                     version: "1.0rc.invalid".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 PackageRelease {
                     version: "1.1.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
             ],
         };
@@ -696,6 +782,8 @@ dependencies = [
             releases: vec![PackageRelease {
                 version: "1.0a.invalid".to_owned(),
                 requires_python: None,
+                yanked: false,
+                yanked_reason: None,
             }],
         };
         let selection = select_package_release(&metadata, None).unwrap();
@@ -827,14 +915,20 @@ dependencies = [
                 PackageRelease {
                     version: "1.0.dev2".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 PackageRelease {
                     version: "1.0.dev10".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 PackageRelease {
                     version: "1.0.dev1".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
             ],
         };
@@ -858,14 +952,20 @@ dependencies = [
                 super::PackageRelease {
                     version: "2.9.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "3.0.0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
                 super::PackageRelease {
                     version: "3.1.0rc0".to_owned(),
                     requires_python: None,
+                    yanked: false,
+                    yanked_reason: None,
                 },
             ],
         };
@@ -885,16 +985,22 @@ dependencies = [
         let release1 = super::PackageRelease {
             version: "1.0.0".to_owned(),
             requires_python: Some(">=3.10".to_owned()),
+            yanked: false,
+            yanked_reason: None,
         };
 
         let release2 = super::PackageRelease {
             version: "2.0.0".to_owned(),
             requires_python: Some(">=3.11".to_owned()),
+            yanked: false,
+            yanked_reason: None,
         };
 
         let release3 = super::PackageRelease {
             version: "3.0.0".to_owned(),
             requires_python: Some(">=3.12".to_owned()),
+            yanked: false,
+            yanked_reason: None,
         };
 
         let releases = vec![release1, release2, release3];
@@ -919,6 +1025,8 @@ dependencies = [
         let release = super::PackageRelease {
             version: "1.0.0".to_owned(),
             requires_python: Some(">=3.8, !=3.9".to_owned()),
+            yanked: false,
+            yanked_reason: None,
         };
 
         let releases = vec![release];
@@ -948,6 +1056,8 @@ dependencies = [
             requires_python: Some(
                 "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,!=3.4.*,!=3.5.*,!=3.6.*,>=2.7".to_owned(),
             ),
+            yanked: false,
+            yanked_reason: None,
         };
 
         let compatible = super::compatible_python_versions(&[release]);
@@ -1208,6 +1318,8 @@ dependencies = [
         let release = PackageRelease {
             version: "1.0".to_owned(),
             requires_python: Some("<=3.8.postinvalid".to_owned()),
+            yanked: false,
+            yanked_reason: None,
         };
         assert!(super::compatible_python_versions(&[release]).is_empty());
 
@@ -1218,6 +1330,8 @@ dependencies = [
             releases: vec![PackageRelease {
                 version: "1.0.postinvalid".to_owned(),
                 requires_python: None,
+                yanked: false,
+                yanked_reason: None,
             }],
         };
         let selection = select_package_release(&metadata, None).unwrap();
@@ -1571,6 +1685,8 @@ dependencies = [
             releases: vec![super::PackageRelease {
                 version: "2.0.0".to_owned(),
                 requires_python: None,
+                yanked: false,
+                yanked_reason: None,
             }],
         };
 
@@ -2850,6 +2966,8 @@ dependencies = ["requests>=2.0"]
         let release = PackageRelease {
             version: "1.0.0".to_owned(),
             requires_python: Some(">=3.12".to_owned()),
+            yanked: false,
+            yanked_reason: None,
         };
 
         let linux = test_marker_environment("3.12", "linux");
@@ -2985,6 +3103,8 @@ dependencies = ["requests>=2.0"]
         let release = PackageRelease {
             version: "2.0.0".to_owned(),
             requires_python: Some(">=3.10".to_owned()),
+            yanked: false,
+            yanked_reason: None,
         };
 
         let environment = test_marker_environment("3.12", "linux");
@@ -3025,6 +3145,8 @@ dependencies = ["requests>=2.0"]
         let release = PackageRelease {
             version: "2.0.0".to_owned(),
             requires_python: Some(">=3.10".to_owned()),
+            yanked: false,
+            yanked_reason: None,
         };
 
         let environment = test_marker_environment("3.12", "linux");

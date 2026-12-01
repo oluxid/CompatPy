@@ -12,6 +12,8 @@ pub struct PackageMetadata {
 pub struct PackageRelease {
     pub version: String,
     pub requires_python: Option<String>,
+    pub yanked: bool,
+    pub yanked_reason: Option<String>,
 }
 
 pub fn fetch_pypi_metadata(package_name: &str) -> Result<PackageMetadata, String> {
@@ -54,6 +56,9 @@ struct PyPiInfo {
 #[derive(Debug, serde::Deserialize)]
 struct PyPiReleaseFile {
     requires_python: Option<String>,
+    #[serde(default)]
+    yanked: bool,
+    yanked_reason: Option<String>,
 }
 
 pub(crate) fn parse_pypi_metadata(contents: &str) -> Result<PackageMetadata, String> {
@@ -64,14 +69,17 @@ pub(crate) fn parse_pypi_metadata(contents: &str) -> Result<PackageMetadata, Str
         .releases
         .into_iter()
         .map(|(version, files)| {
-            let requires_python = files
-                .into_iter()
-                .filter_map(|file| file.requires_python)
-                .next();
+            let requires_python = files.iter().find_map(|file| file.requires_python.clone());
+            let yanked = !files.is_empty() && files.iter().all(|file| file.yanked);
+            let yanked_reason = yanked
+                .then(|| files.into_iter().find_map(|file| file.yanked_reason))
+                .flatten();
 
             PackageRelease {
                 version,
                 requires_python,
+                yanked,
+                yanked_reason,
             }
         })
         .collect::<Vec<_>>();
