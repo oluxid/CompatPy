@@ -70,6 +70,7 @@ Pass the root directory of the Python project you want to inspect:
 
 ````sh
 compatpy /path/to/project
+compatpy /path/to/project --min-python 3.9 --max-python 3.13
 ````
 
 On Windows PowerShell:
@@ -79,6 +80,10 @@ compatpy "C:\path\to\project"
 ````
 
 CompatPy scans supported project files, looks up each discovered package on PyPI, and prints a compatibility report.
+
+`--min-python` and `--max-python` accept inclusive Python 3 `MAJOR.MINOR` bounds. The defaults
+are 3.7 and 3.15; if one bound is omitted, its default is used. For example, `--min-python 3.9`
+checks 3.9 through 3.15. Patch versions and Python major versions other than 3 are not accepted.
 
 ### Environment markers
 
@@ -152,9 +157,20 @@ Requirements are normalized and retain their source-file path in the report. Dup
 
 ## How compatibility is evaluated
 
-CompatPy currently evaluates these Python candidates:
+By default, CompatPy evaluates Python 3 minor candidates from 3.7 through 3.15. Use
+`--min-python` and `--max-python` to choose another inclusive Python 3 minor-version range.
+Candidates are generated in numeric order. The range is numeric; CompatPy does not check whether
+each candidate Python release has already been released.
 
-**3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, and 3.15.**
+Each minor candidate `X.Y` is evaluated as the representative patch version `X.Y.0` for
+`Requires-Python`. For example, candidate 3.9 satisfies `>=3.9` and `<=3.9.0`, but not
+`>=3.9.2`, `!=3.9.0`, or `<3.9.0`; it satisfies `!=3.9.2`. A compatible result for 3.9 only
+establishes that representative 3.9.0 satisfies the analyzed metadata. It does not verify every
+Python 3.9 patch release.
+
+When an explicit target environment is supplied, marker evaluation uses its exact
+`python_full_version` for the candidate matching that environment's `python_version`. Other
+minor candidates use their `.0` representative for `python_full_version`.
 
 For each discovered dependency, CompatPy:
 
@@ -201,7 +217,8 @@ CompatPy is intentionally narrower than a full package manager or environment so
 - **Direct URLs and VCS requirements are not fetched as package sources:** their package names can be parsed, but release metadata is still looked up on PyPI. CompatPy does not inspect a Git repository, URL archive, or local wheel to determine its actual metadata.
 - **Limited requirements-file directives:** pip options and non-editable local paths are not resolved as dependencies. Requirements-file include and constraint directives are not expanded.
 - **Limited pyproject.toml coverage:** only project.dependencies is read. Optional dependencies, dependency groups, Poetry-specific tables, and other tool-specific sections are not currently analyzed.
-- **Fixed candidate range:** the current analysis covers Python 3.7 through 3.15.
+- **Representative patch policy:** minor candidates use `X.Y.0` for `Requires-Python`; the analysis does not verify every patch release in a minor series.
+- **Python 3 candidates only:** range flags accept Python 3 `MAJOR.MINOR` values. Dynamic discovery of released Python versions and patch-specific candidate mode are not implemented.
 
 The report is an informative metadata check, not a guarantee that installation or execution will succeed. Build backends, operating-system libraries, package build availability, transitive dependencies, and runtime behavior are outside its current analysis.
 

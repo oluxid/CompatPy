@@ -67,6 +67,103 @@ pub struct CandidatePackageReleaseSelection<'a> {
     pub warnings: Vec<String>,
 }
 
+/// An inclusive range of Python 3 minor-version candidates.
+///
+/// Each `X.Y` candidate is evaluated as `X.Y.0` for `Requires-Python`. When evaluating
+/// `python_full_version` markers, an exact target-environment version is preserved for its
+/// matching minor candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PythonVersionRange {
+    minimum_minor: u16,
+    maximum_minor: u16,
+}
+
+impl PythonVersionRange {
+    /// Creates a range from optional `MAJOR.MINOR` bounds.
+    ///
+    /// Bounds are inclusive. Omitted bounds default to Python 3.7 and 3.15, respectively.
+    /// Only Python 3 minor versions are supported.
+    pub fn from_bounds(minimum: Option<&str>, maximum: Option<&str>) -> Result<Self, String> {
+        let defaults = Self::default();
+        let minimum_minor = minimum
+            .map(parse_python_minor)
+            .transpose()?
+            .unwrap_or(defaults.minimum_minor);
+        let maximum_minor = maximum
+            .map(parse_python_minor)
+            .transpose()?
+            .unwrap_or(defaults.maximum_minor);
+
+        if minimum_minor > maximum_minor {
+            return Err(format!(
+                "Minimum Python version 3.{minimum_minor} must not exceed maximum 3.{maximum_minor}"
+            ));
+        }
+
+        Ok(Self {
+            minimum_minor,
+            maximum_minor,
+        })
+    }
+
+    fn candidates(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        (self.minimum_minor..=self.maximum_minor).map(|minor| {
+            let minor_version = format!("3.{minor}");
+            let representative_version = format!("{minor_version}.0");
+            (minor_version, representative_version)
+        })
+    }
+}
+
+impl Default for PythonVersionRange {
+    fn default() -> Self {
+        Self {
+            minimum_minor: 7,
+            maximum_minor: 15,
+        }
+    }
+}
+
+impl std::fmt::Display for PythonVersionRange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "3.{} through 3.{}",
+            self.minimum_minor, self.maximum_minor
+        )
+    }
+}
+
+fn parse_python_minor(version: &str) -> Result<u16, String> {
+    let Some((major, minor)) = version.split_once('.') else {
+        return Err(format!(
+            "Invalid Python minor version '{version}'; expected MAJOR.MINOR"
+        ));
+    };
+
+    if major.is_empty()
+        || !major.bytes().all(|byte| byte.is_ascii_digit())
+        || minor.is_empty()
+        || minor.contains('.')
+        || !minor.bytes().all(|byte| byte.is_ascii_digit())
+        || (minor.len() > 1 && minor.starts_with('0'))
+    {
+        return Err(format!(
+            "Invalid Python minor version '{version}'; expected MAJOR.MINOR"
+        ));
+    }
+
+    if major != "3" {
+        return Err(format!(
+            "Unsupported Python version '{version}'; only Python 3.x minor versions are supported"
+        ));
+    }
+
+    minor.parse::<u16>().map_err(|error| {
+        format!("Invalid Python minor version '{version}'; minor number is out of range: {error}")
+    })
+}
+
 pub fn select_package_release<'a>(
     metadata: &'a PackageMetadata,
     specifier: Option<&str>,
@@ -256,22 +353,31 @@ pub fn select_package_release_for_python<'a>(
     })
 }
 
-/// Returns candidate Python versions satisfying every release's `Requires-Python` metadata.
+/// Returns default-range Python versions satisfying every release's `Requires-Python` metadata.
 ///
-/// Specifiers use PEP 440 semantics. Returns an error when metadata or candidate versions cannot
-/// be parsed; malformed metadata is not treated as incompatibility.
+/// Specifiers use PEP 440 semantics. Returns an error when metadata cannot be parsed; malformed
+/// metadata is not treated as incompatibility. Use [`compatible_python_versions_in_range`] to
+/// evaluate a configured range.
 pub fn compatible_python_versions(releases: &[PackageRelease]) -> Result<Vec<String>, String> {
-    let mut compatible_versions = [
-        "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15",
-    ]
-    .into_iter()
-    .map(|candidate| {
-        candidate
-            .parse::<pep440_rs::Version>()
-            .map(|version| (candidate.to_owned(), version))
-            .map_err(|error| format!("Invalid Python candidate version '{candidate}': {error}"))
-    })
-    .collect::<Result<Vec<_>, _>>()?;
+    compatible_python_versions_in_range(releases, &PythonVersionRange::default())
+}
+
+/// Returns candidate Python versions in `range` satisfying every release's `Requires-Python`.
+pub fn compatible_python_versions_in_range(
+    releases: &[PackageRelease],
+    range: &PythonVersionRange,
+) -> Result<Vec<String>, String> {
+    let mut compatible_versions = range
+        .candidates()
+        .map(|(candidate, representative)| {
+            representative
+                .parse::<pep440_rs::Version>()
+                .map(|version| (candidate, version))
+                .map_err(|error| {
+                    format!("Invalid Python candidate version '{representative}': {error}")
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     for release in releases {
         if let Some(requirement) = &release.requires_python {
@@ -300,6 +406,15 @@ pub fn analyze_python_versions(
     dependencies: &[DependencyAnalysis],
     environment: Option<&MarkerEnvironment>,
 ) -> Result<Vec<CandidateAnalysis>, String> {
+    analyze_python_versions_in_range(dependencies, environment, &PythonVersionRange::default())
+}
+
+/// Analyzes dependencies for each Python minor candidate in `range`.
+pub fn analyze_python_versions_in_range(
+    dependencies: &[DependencyAnalysis],
+    environment: Option<&MarkerEnvironment>,
+    range: &PythonVersionRange,
+) -> Result<Vec<CandidateAnalysis>, String> {
     if environment.is_none()
         && dependencies
             .iter()
@@ -308,13 +423,11 @@ pub fn analyze_python_versions(
         return Err("Dependency markers require a target environment".to_owned());
     }
 
-    let candidates = [
-        "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15",
-    ];
-
-    candidates
-        .into_iter()
-        .map(|candidate| analyze_candidate(dependencies, environment, candidate))
+    range
+        .candidates()
+        .map(|(candidate, representative)| {
+            analyze_candidate(dependencies, environment, &candidate, &representative)
+        })
         .collect()
 }
 
@@ -322,6 +435,7 @@ fn analyze_candidate(
     dependencies: &[DependencyAnalysis],
     environment: Option<&MarkerEnvironment>,
     candidate: &str,
+    representative: &str,
 ) -> Result<CandidateAnalysis, String> {
     let mut results = Vec::with_capacity(dependencies.len());
 
@@ -342,7 +456,7 @@ fn analyze_candidate(
                     let selection = select_package_release_for_python(
                         metadata,
                         analysis.dependency.specifier.as_deref(),
-                        candidate,
+                        representative,
                     )?;
                     warnings.extend(selection.warnings);
                     match selection.resolution {
@@ -376,27 +490,42 @@ fn analyze_candidate(
                     }
                 }
                 DependencyResolution::Resolved(release) => {
-                    match compatible_python_versions(std::slice::from_ref(release)) {
-                        Ok(compatible_versions)
-                            if compatible_versions
-                                .iter()
-                                .any(|version| version == candidate) =>
-                        {
-                            CandidateDependencyOutcome::Resolved {
-                                release: release.clone(),
+                    let candidate_version =
+                        representative
+                            .parse::<pep440_rs::Version>()
+                            .map_err(|error| {
+                                format!(
+                                    "Invalid Python candidate version '{representative}': {error}"
+                                )
+                            })?;
+                    match release.requires_python.as_deref() {
+                        Some(requirement) => match parse_requires_python(requirement) {
+                            Ok(specifiers)
+                                if version_satisfies_specifiers(
+                                    &candidate_version,
+                                    &specifiers,
+                                ) =>
+                            {
+                                CandidateDependencyOutcome::Resolved {
+                                    release: release.clone(),
+                                }
                             }
-                        }
-                        Ok(_) => CandidateDependencyOutcome::Incompatible {
-                            reason: format!(
-                                "selected release {} requires Python {}",
-                                release.version,
-                                release
-                                    .requires_python
-                                    .as_deref()
-                                    .unwrap_or("an unsupported version")
-                            ),
+                            Ok(_) => CandidateDependencyOutcome::Incompatible {
+                                reason: format!(
+                                    "selected release {} requires Python {}",
+                                    release.version, requirement
+                                ),
+                            },
+                            Err(error) => CandidateDependencyOutcome::Unknown {
+                                reason: format!(
+                                    "release {} has invalid Requires-Python metadata '{}': {error}",
+                                    release.version, requirement
+                                ),
+                            },
                         },
-                        Err(reason) => CandidateDependencyOutcome::Unknown { reason },
+                        None => CandidateDependencyOutcome::Resolved {
+                            release: release.clone(),
+                        },
                     }
                 }
                 DependencyResolution::NoMatchingRelease => {
@@ -452,22 +581,33 @@ pub fn compatible_python_versions_for_environment(
     releases: &[Option<PackageRelease>],
     environment: &MarkerEnvironment,
 ) -> Result<Vec<String>, String> {
+    compatible_python_versions_for_environment_in_range(
+        dependencies,
+        releases,
+        environment,
+        &PythonVersionRange::default(),
+    )
+}
+
+/// Finds compatible candidates for a configured Python minor-version `range`.
+pub fn compatible_python_versions_for_environment_in_range(
+    dependencies: &[Dependency],
+    releases: &[Option<PackageRelease>],
+    environment: &MarkerEnvironment,
+    range: &PythonVersionRange,
+) -> Result<Vec<String>, String> {
     if dependencies.len() != releases.len() {
         return Err("Each dependency must have a corresponding selected release".to_owned());
     }
 
-    let candidates = [
-        "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15",
-    ];
-
     let mut compatible_versions = Vec::new();
 
-    for candidate in candidates {
+    for (candidate, representative) in range.candidates() {
         let mut applicable_releases = Vec::new();
         let mut missing_release = false;
 
         for (dependency, release) in dependencies.iter().zip(releases) {
-            if !dependency_applies_to_python_version(dependency, environment, candidate)? {
+            if !dependency_applies_to_python_version(dependency, environment, &candidate)? {
                 continue;
             }
 
@@ -484,11 +624,8 @@ pub fn compatible_python_versions_for_environment(
             continue;
         }
 
-        if compatible_python_versions(&applicable_releases)?
-            .iter()
-            .any(|version| version == candidate)
-        {
-            compatible_versions.push(candidate.to_owned());
+        if candidate_satisfies_releases(&representative, &applicable_releases)? {
+            compatible_versions.push(candidate);
         }
     }
 
@@ -512,6 +649,33 @@ fn version_satisfies_specifiers(
     specifiers
         .iter()
         .all(|specifier| specifier.contains(version))
+}
+
+fn candidate_satisfies_releases(
+    candidate: &str,
+    releases: &[PackageRelease],
+) -> Result<bool, String> {
+    let candidate = candidate
+        .parse::<pep440_rs::Version>()
+        .map_err(|error| format!("Invalid Python candidate version '{candidate}': {error}"))?;
+
+    for release in releases {
+        let Some(requirement) = release.requires_python.as_deref() else {
+            continue;
+        };
+        let specifiers = parse_requires_python(requirement).map_err(|error| {
+            format!(
+                "release {} has invalid Requires-Python metadata '{}': {error}",
+                release.version, requirement
+            )
+        })?;
+
+        if !version_satisfies_specifiers(&candidate, &specifiers) {
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
 }
 
 pub(crate) fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
@@ -557,7 +721,9 @@ fn package_version_satisfies_validated(
 mod tests {
     use super::{
         CandidateDependencyOutcome, CandidatePackageReleaseResolution, CompatibilityStatus,
-        DependencyAnalysis, DependencyResolution, analyze_python_versions, select_package_release,
+        DependencyAnalysis, DependencyResolution, PythonVersionRange, analyze_python_versions,
+        analyze_python_versions_in_range, compatible_python_versions_for_environment_in_range,
+        compatible_python_versions_in_range, select_package_release,
         select_package_release_for_python,
     };
     use crate::dependencies::Dependency;
@@ -609,20 +775,122 @@ mod tests {
     }
 
     fn marker_environment() -> pep508_rs::MarkerEnvironment {
+        marker_environment_with_full_version("3.12.0")
+    }
+
+    fn marker_environment_with_full_version(
+        python_full_version: &str,
+    ) -> pep508_rs::MarkerEnvironment {
         pep508_rs::MarkerEnvironment::try_from(pep508_rs::MarkerEnvironmentBuilder {
             implementation_name: "cpython",
-            implementation_version: "3.12.0",
+            implementation_version: python_full_version,
             os_name: "posix",
             platform_machine: "x86_64",
             platform_python_implementation: "CPython",
             platform_release: "test",
             platform_system: "Linux",
             platform_version: "test",
-            python_full_version: "3.12.0",
+            python_full_version,
             python_version: "3.12",
             sys_platform: "linux",
         })
         .unwrap()
+    }
+
+    #[test]
+    fn python_version_ranges_default_and_order_candidates_numerically() {
+        let defaults = PythonVersionRange::from_bounds(None, None).unwrap();
+        assert_eq!(defaults.to_string(), "3.7 through 3.15");
+        assert_eq!(
+            defaults
+                .candidates()
+                .map(|(minor, _)| minor)
+                .collect::<Vec<_>>(),
+            [
+                "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"
+            ]
+        );
+
+        let configured = PythonVersionRange::from_bounds(Some("3.9"), Some("3.13")).unwrap();
+        assert_eq!(
+            configured
+                .candidates()
+                .map(|(minor, _)| minor)
+                .collect::<Vec<_>>(),
+            ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        );
+        assert_eq!(
+            PythonVersionRange::from_bounds(Some("3.9"), None)
+                .unwrap()
+                .to_string(),
+            "3.9 through 3.15"
+        );
+        assert_eq!(
+            PythonVersionRange::from_bounds(None, Some("3.13"))
+                .unwrap()
+                .to_string(),
+            "3.7 through 3.13"
+        );
+
+        let extended = PythonVersionRange::from_bounds(Some("3.6"), Some("3.16")).unwrap();
+        assert_eq!(
+            extended
+                .candidates()
+                .map(|(minor, _)| minor)
+                .collect::<Vec<_>>(),
+            [
+                "3.6", "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.16"
+            ]
+        );
+    }
+
+    #[test]
+    fn python_version_ranges_reject_invalid_unsupported_and_reversed_bounds() {
+        for invalid in ["3", "3.9.0", "3.09", "3.x"] {
+            assert!(
+                PythonVersionRange::from_bounds(Some(invalid), None).is_err(),
+                "expected {invalid:?} to be rejected"
+            );
+        }
+
+        for unsupported in ["2.7", "4.0"] {
+            let error = PythonVersionRange::from_bounds(Some(unsupported), None).unwrap_err();
+            assert!(
+                error.contains("only Python 3.x"),
+                "unexpected error for {unsupported:?}: {error}"
+            );
+        }
+
+        let error = PythonVersionRange::from_bounds(Some("3.15"), Some("3.7")).unwrap_err();
+        assert!(error.contains("must not exceed"));
+    }
+
+    #[test]
+    fn compatible_python_versions_uses_configured_representative_range() {
+        let range = PythonVersionRange::from_bounds(Some("3.9"), Some("3.10")).unwrap();
+        let releases = [release(Some(">=3.9.2"))];
+
+        assert_eq!(
+            compatible_python_versions_in_range(&releases, &range).unwrap(),
+            ["3.10"]
+        );
+    }
+
+    #[test]
+    fn environment_compatibility_uses_configured_candidate_range() {
+        let dependency = dependency("windows-only", Some("sys_platform == 'win32'"));
+        let environment = marker_environment();
+        let range = PythonVersionRange::from_bounds(Some("3.9"), Some("3.10")).unwrap();
+
+        let compatible = compatible_python_versions_for_environment_in_range(
+            &[dependency],
+            &[Some(release(Some(">=3.9.2")))],
+            &environment,
+            &range,
+        )
+        .unwrap();
+
+        assert_eq!(compatible, ["3.9", "3.10"]);
     }
 
     #[test]
@@ -666,6 +934,27 @@ mod tests {
                     CandidateDependencyOutcome::Incompatible { .. }
                 )
         }));
+    }
+
+    #[test]
+    fn range_analysis_preserves_exact_target_python_full_version() {
+        let analyses = [analysis(
+            dependency("example", Some("python_full_version >= '3.12.4'")),
+            DependencyResolution::Resolved(release(None)),
+        )];
+        let environment = marker_environment_with_full_version("3.12.5");
+        let range = PythonVersionRange::from_bounds(Some("3.12"), Some("3.12")).unwrap();
+
+        let candidates =
+            analyze_python_versions_in_range(&analyses, Some(&environment), &range).unwrap();
+
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates[0].dependencies[0].outcome,
+            CandidateDependencyOutcome::Resolved {
+                release: release(None)
+            }
+        );
     }
 
     #[test]
@@ -741,6 +1030,34 @@ mod tests {
             selection.resolution,
             CandidatePackageReleaseResolution::Resolved(release) if release.version == "1.0.0"
         ));
+    }
+
+    #[test]
+    fn minor_candidate_uses_the_zero_patch_representative_for_requires_python() {
+        let range = PythonVersionRange::from_bounds(Some("3.9"), Some("3.9")).unwrap();
+        let cases = [
+            (">=3.9", CompatibilityStatus::Compatible),
+            (">=3.9.2", CompatibilityStatus::Incompatible),
+            ("!=3.9.0", CompatibilityStatus::Incompatible),
+            ("!=3.9.2", CompatibilityStatus::Compatible),
+            ("<3.9.0", CompatibilityStatus::Incompatible),
+            ("<=3.9.0", CompatibilityStatus::Compatible),
+        ];
+
+        for (requirement, expected_status) in cases {
+            let analyses = [analysis(
+                dependency("example", None),
+                DependencyResolution::Metadata(package_metadata(&[("1.0.0", requirement)])),
+            )];
+            let candidates = analyze_python_versions_in_range(&analyses, None, &range).unwrap();
+
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].python_version, "3.9");
+            assert_eq!(
+                candidates[0].status, expected_status,
+                "unexpected status for Requires-Python {requirement:?}"
+            );
+        }
     }
 
     #[test]

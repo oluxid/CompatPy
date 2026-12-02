@@ -7,8 +7,8 @@ use std::process;
 
 use compatpy::{
     CandidateDependencyOutcome, CompatibilityStatus, DependencyAnalysis, DependencyResolution,
-    PackageMetadata, VERSION, analyze_python_versions, discover_dependencies, fetch_pypi_metadata,
-    select_package_release,
+    PackageMetadata, PythonVersionRange, VERSION, analyze_python_versions_in_range,
+    discover_dependencies, fetch_pypi_metadata, select_package_release,
 };
 use pep508_rs::{MarkerEnvironment, MarkerEnvironmentBuilder};
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,7 @@ impl TargetEnvironment {
 struct CliOptions {
     project_path: PathBuf,
     target_environment_path: Option<PathBuf>,
+    python_range: PythonVersionRange,
 }
 
 fn main() {
@@ -194,6 +195,12 @@ where
         );
     }
 
+    let _ = writeln!(
+        stdout,
+        "Python candidate range: {} (inclusive). Each X.Y candidate is evaluated as X.Y.0 for Requires-Python; other patch releases are not verified.",
+        options.python_range
+    );
+
     let _ = writeln!(stdout, "\nDependencies:");
     let mut dependency_analyses = Vec::with_capacity(dependencies.len());
 
@@ -262,11 +269,12 @@ where
         }
     }
 
-    let analyses = analyze_python_versions(
+    let analyses = analyze_python_versions_in_range(
         &dependency_analyses,
         target_environment
             .as_ref()
             .map(|(_, environment)| environment),
+        &options.python_range,
     );
 
     match analyses {
@@ -339,6 +347,8 @@ where
 fn parse_options(args: &[String]) -> Result<CliOptions, String> {
     let mut project_path = None;
     let mut target_environment_path = None;
+    let mut minimum_python = None;
+    let mut maximum_python = None;
     let mut index = 0;
 
     while index < args.len() {
@@ -352,6 +362,26 @@ fn parse_options(args: &[String]) -> Result<CliOptions, String> {
                     return Err("--target-environment requires a JSON file path".to_owned());
                 };
                 target_environment_path = Some(PathBuf::from(path));
+            }
+            "--min-python" => {
+                if minimum_python.is_some() {
+                    return Err("--min-python may only be specified once".to_owned());
+                }
+                index += 1;
+                let Some(version) = args.get(index) else {
+                    return Err("--min-python requires a MAJOR.MINOR version".to_owned());
+                };
+                minimum_python = Some(version.clone());
+            }
+            "--max-python" => {
+                if maximum_python.is_some() {
+                    return Err("--max-python may only be specified once".to_owned());
+                }
+                index += 1;
+                let Some(version) = args.get(index) else {
+                    return Err("--max-python requires a MAJOR.MINOR version".to_owned());
+                };
+                maximum_python = Some(version.clone());
             }
             argument if argument.starts_with('-') => {
                 return Err(format!("unexpected argument '{argument}'"));
@@ -369,16 +399,28 @@ fn parse_options(args: &[String]) -> Result<CliOptions, String> {
     Ok(CliOptions {
         project_path: project_path.ok_or_else(|| "a project directory is required".to_owned())?,
         target_environment_path,
+        python_range: PythonVersionRange::from_bounds(
+            minimum_python.as_deref(),
+            maximum_python.as_deref(),
+        )?,
     })
 }
 
 fn print_usage(writer: &mut impl Write) -> io::Result<()> {
     writeln!(
         writer,
-        "Usage: compatpy <project-directory> [--target-environment <json-file>]"
+        "Usage: compatpy <project-directory> [--target-environment <json-file>] [--min-python <MAJOR.MINOR>] [--max-python <MAJOR.MINOR>]"
     )?;
     writeln!(writer, "       compatpy --help")?;
-    writeln!(writer, "       compatpy --version")
+    writeln!(writer, "       compatpy --version")?;
+    writeln!(
+        writer,
+        "Python 3 MAJOR.MINOR bounds are inclusive (defaults: 3.7 through 3.15)."
+    )?;
+    writeln!(
+        writer,
+        "Python minor candidates are evaluated at X.Y.0 for Requires-Python; this does not verify every patch release."
+    )
 }
 
 #[cfg(test)]
@@ -627,6 +669,93 @@ mod tests {
     }
 
     #[test]
+    fn configured_python_range_is_inclusive_and_discloses_representative_patch_policy() {
+        let project = temp_project("example>=1\n");
+        let args = vec![
+            project.display().to_string(),
+            "--min-python".to_owned(),
+            "3.9".to_owned(),
+            "--max-python".to_owned(),
+            "3.10".to_owned(),
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let status = run(&args, &mut stdout, &mut stderr, |_| {
+            Ok(metadata(Some(">=3.9.2")))
+        });
+
+        let stdout = String::from_utf8(stdout).unwrap();
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert_eq!(status, 0, "{stderr}");
+        assert!(stdout.contains("Python candidate range: 3.9 through 3.10 (inclusive)."));
+        assert!(stdout.contains("Each X.Y candidate is evaluated as X.Y.0"));
+        assert!(stdout.contains("Python 3.9: incompatible"));
+        assert!(stdout.contains("Python 3.10: compatible"));
+        assert!(!stdout.contains("Python 3.8:"));
+        assert!(!stdout.contains("Python 3.11:"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn reversed_python_range_fails_before_metadata_lookup() {
+        let project = temp_project("example>=1\n");
+        let args = vec![
+            project.display().to_string(),
+            "--min-python".to_owned(),
+            "3.15".to_owned(),
+            "--max-python".to_owned(),
+            "3.7".to_owned(),
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let status = run(&args, &mut stdout, &mut stderr, |_| {
+            panic!("invalid Python ranges must fail before metadata lookup")
+        });
+
+        let stdout = String::from_utf8(stdout).unwrap();
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert_eq!(status, 1);
+        assert!(stderr.contains("Minimum Python version 3.15 must not exceed maximum 3.7"));
+        assert!(!stdout.contains("Python candidate range:"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn malformed_and_unsupported_python_ranges_fail_before_metadata_lookup() {
+        let project = temp_project("example>=1\n");
+
+        for (flag, version, expected_error) in [
+            ("--min-python", "3.9.0", "expected MAJOR.MINOR"),
+            ("--max-python", "2.7", "only Python 3.x"),
+        ] {
+            let args = vec![
+                project.display().to_string(),
+                flag.to_owned(),
+                version.to_owned(),
+            ];
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+
+            let status = run(&args, &mut stdout, &mut stderr, |_| {
+                panic!("invalid Python ranges must fail before metadata lookup")
+            });
+
+            assert_eq!(status, 1);
+            assert!(
+                String::from_utf8(stderr).unwrap().contains(expected_error),
+                "range {version:?} should report {expected_error:?}"
+            );
+            assert!(!String::from_utf8(stdout).unwrap().contains("Dependencies:"));
+        }
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
     fn marker_free_dependencies_keep_existing_cli_analysis() {
         let project = temp_project("example>=1\n");
         let mut stdout = Vec::new();
@@ -642,6 +771,7 @@ mod tests {
         let stdout = String::from_utf8(stdout).unwrap();
         assert_eq!(status, 0, "{}", String::from_utf8_lossy(&stderr));
         assert!(stdout.contains("Target environment: not required"));
+        assert!(stdout.contains("Python candidate range: 3.7 through 3.15 (inclusive)."));
         assert!(stdout.contains("  3.12\n"));
         assert!(!stdout.contains("  3.11\n"));
         assert!(stdout.contains("Python 3.12: compatible"));

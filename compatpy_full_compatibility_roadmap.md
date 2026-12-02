@@ -506,11 +506,11 @@ automatically.
   - [ ] Intersect the configured candidate set with the project constraint.
   - [ ] Report when the project range yields no candidates before dependency analysis.
   - [ ] Test lower-only, upper-only, bounded, exact, disjoint, and empty ranges.
-- [ ] Support a configurable candidate-version range.
-  - [ ] Add a typed library option for minimum/maximum Python minor versions.
-  - [ ] Add CLI flags for a bounded minor-version range and validate malformed values.
+- [/] Support a configurable candidate-version range.
+  - [x] Add a typed library option for minimum/maximum Python minor versions.
+  - [x] Add CLI flags for a bounded minor-version range and validate malformed, reversed, and unsupported major versions.
   - [ ] Add a separately specified patch-version mode without changing the default minor mode.
-  - [ ] Test inclusive endpoints, reversed ranges, unsupported versions, and defaults.
+  - [x] Test inclusive endpoints, reversed ranges, unsupported versions, and defaults.
 - [ ] Include newly released Python versions when reliable metadata is
       available.
   - [ ] Select and document a maintained source for Python release status/versions.
@@ -525,14 +525,14 @@ automatically.
 - [/] Define a policy for minor-version versus patch-version
   evaluation.
   - [x] Evaluate minor-version candidates and preserve the current interpreter's full version in marker helpers.
-  - [ ] Document minor mode as a representative patch policy and specify how `.0` is synthesized.
+  - [x] Document minor mode as a representative patch policy and specify how `.0` is synthesized.
   - [ ] Support patch-specific candidates only when release data or user input supplies a patch.
   - [ ] Test patch marker behavior when exact patch metadata is known and when it is unknown.
-- [/] Correctly handle versions such as 3.9 through 3.14.
-  - [x] Include these and newer minor candidates in the current hardcoded candidate set.
-  - [ ] Assert every default candidate is valid and monotonically ordered.
-  - [ ] Test behavior for a version older/newer than the current static list.
-  - [ ] Keep the supported range and update process documented with the candidate source.
+- [x] Correctly handle versions such as 3.9 through 3.14.
+  - [x] Generate numeric Python 3 minor candidates from the configured inclusive range.
+  - [x] Assert every default candidate is valid and monotonically ordered.
+  - [x] Test behavior for versions older and newer than the former static list.
+  - [x] Document the default range and numeric candidate policy.
 - [ ] Avoid relying forever on an obsolete hardcoded version list.
   - [ ] Define an interface for candidate-version sources before replacing the current array.
   - [ ] Implement a maintained metadata source with explicit refresh and failure semantics.
