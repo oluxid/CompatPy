@@ -2,6 +2,73 @@
 
 ---
 
+## 26.11.0 - 2026-12-02
+
+
+### Added
+
+
+- enhance dependency resolution to handle yanked releases and improve reporting
+
+- add owo-colors for enhanced warning messages and dependency management
+
+- enhance dependency resolution with metadata handling and warnings
+
+- enhance package release selection with warnings for invalid versions
+
+- enhance build profiles and update dependencies for optimized performance
+
+
+### Documentation
+
+
+- align README with current implementation
+
+
+### Fixed
+
+
+- ensure requirements.txt and pyproject.toml are ignored in version control
+
+- simplify python version satisfaction logic in compatibility.rs
+
+- add requirements.txt to .gitignore
+
+- change lto option in release profile from "thin" to true
+
+- report unknown dependency compatibility
+
+
+### Maintenance
+
+
+- automate SemVer releases with release-plz
+
+
+### Other
+
+
+- cargo fmt
+
+- Add representative requirements runtime input
+
+- cargo fmt
+
+- Route CLI marker analysis through target environment
+
+- Enforces PEP 508 package name grammar
+
+
+### Tests
+
+
+- borrow candidate outcomes in assertions
+
+- cover compound Python exclusions and malformed PyPI metadata
+
+- cover mixed compatibility outcomes and excluded dependencies
+
+
 ## 26.10.4 - 2026-10-20
 
 ### Added

@@ -1,6 +1,6 @@
 [package]
 name = "compatpy"
-version = "26.10.4"
+version = "26.11.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Find Python versions compatible with a project's dependencies."
