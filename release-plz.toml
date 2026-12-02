@@ -1,0 +1,40 @@
+[workspace]
+changelog_update = true
+dependencies_update = false
+git_release_enable = false
+git_only = true
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+publish = false
+release_always = false
+release_commits = '(?m)^(?:(?:feat|fix)(?:\([^)]*\))?:|[a-z][a-z0-9-]*(?:\([^)]*\))?!:|BREAKING CHANGE:)'
+semver_check = false
+
+[changelog]
+header = """# Changelog
+
+---
+"""
+body = """
+## {{ version }} - {{ timestamp | date(format="%Y-%m-%d") }}
+
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group }}
+
+{% for commit in commits %}
+- {% if commit.breaking %}**BREAKING:** {{ commit.breaking_description }}{% if commit.breaking_description != commit.message %} — {{ commit.message }}{% endif %}{% else %}{{ commit.message }}{% endif %}
+{% endfor %}
+{% endfor %}
+"""
+protect_breaking_commits = true
+commit_parsers = [
+  { message = "^feat", group = "Added" },
+  { message = "^(change|changed|refactor|perf)", group = "Changed" },
+  { message = "^fix", group = "Fixed" },
+  { message = "^security", group = "Security" },
+  { body = "(?i)security", group = "Security" },
+  { message = "^docs?", group = "Documentation" },
+  { message = "^test", group = "Tests" },
+  { message = "^(chore|ci|build|style|maintenance)", group = "Maintenance" },
+  { message = ".*", group = "Other" },
+]
