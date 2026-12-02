@@ -189,10 +189,8 @@ pub fn select_package_release_for_python<'a>(
         }
 
         let eligible = match &release.requires_python {
-            Some(requirement) => match requirement.parse::<pep440_rs::VersionSpecifiers>() {
-                Ok(specifiers) => specifiers
-                    .iter()
-                    .all(|specifier| specifier.contains(&python_version)),
+            Some(requirement) => match parse_requires_python(requirement) {
+                Ok(specifiers) => version_satisfies_specifiers(&python_version, &specifiers),
                 Err(error) => {
                     uncertain.push((release, version, error.to_string()));
                     continue;
@@ -258,23 +256,33 @@ pub fn select_package_release_for_python<'a>(
     })
 }
 
-pub fn compatible_python_versions(releases: &[PackageRelease]) -> Vec<String> {
-    let mut compatible_versions = vec![
-        "3.7".to_owned(),
-        "3.8".to_owned(),
-        "3.9".to_owned(),
-        "3.10".to_owned(),
-        "3.11".to_owned(),
-        "3.12".to_owned(),
-        "3.13".to_owned(),
-        "3.14".to_owned(),
-        "3.15".to_owned(),
-    ];
+/// Returns candidate Python versions satisfying every release's `Requires-Python` metadata.
+///
+/// Specifiers use PEP 440 semantics. Returns an error when metadata or candidate versions cannot
+/// be parsed; malformed metadata is not treated as incompatibility.
+pub fn compatible_python_versions(releases: &[PackageRelease]) -> Result<Vec<String>, String> {
+    let mut compatible_versions = [
+        "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15",
+    ]
+    .into_iter()
+    .map(|candidate| {
+        candidate
+            .parse::<pep440_rs::Version>()
+            .map(|version| (candidate.to_owned(), version))
+            .map_err(|error| format!("Invalid Python candidate version '{candidate}': {error}"))
+    })
+    .collect::<Result<Vec<_>, _>>()?;
 
     for release in releases {
         if let Some(requirement) = &release.requires_python {
+            let specifiers = parse_requires_python(requirement).map_err(|error| {
+                format!(
+                    "release {} has invalid Requires-Python metadata '{}': {error}",
+                    release.version, requirement
+                )
+            })?;
             compatible_versions
-                .retain(|python_version| python_version_satisfies(python_version, requirement));
+                .retain(|(_, version)| version_satisfies_specifiers(version, &specifiers));
         }
 
         if compatible_versions.is_empty() {
@@ -282,7 +290,10 @@ pub fn compatible_python_versions(releases: &[PackageRelease]) -> Vec<String> {
         }
     }
 
-    compatible_versions
+    Ok(compatible_versions
+        .into_iter()
+        .map(|(candidate, _)| candidate)
+        .collect())
 }
 
 pub fn analyze_python_versions(
@@ -364,25 +375,28 @@ fn analyze_candidate(
                         }
                     }
                 }
-                DependencyResolution::Resolved(release)
-                    if compatible_python_versions(std::slice::from_ref(release))
-                        .iter()
-                        .any(|version| version == candidate) =>
-                {
-                    CandidateDependencyOutcome::Resolved {
-                        release: release.clone(),
-                    }
-                }
                 DependencyResolution::Resolved(release) => {
-                    CandidateDependencyOutcome::Incompatible {
-                        reason: format!(
-                            "selected release {} requires Python {}",
-                            release.version,
-                            release
-                                .requires_python
-                                .as_deref()
-                                .unwrap_or("an unsupported version")
-                        ),
+                    match compatible_python_versions(std::slice::from_ref(release)) {
+                        Ok(compatible_versions)
+                            if compatible_versions
+                                .iter()
+                                .any(|version| version == candidate) =>
+                        {
+                            CandidateDependencyOutcome::Resolved {
+                                release: release.clone(),
+                            }
+                        }
+                        Ok(_) => CandidateDependencyOutcome::Incompatible {
+                            reason: format!(
+                                "selected release {} requires Python {}",
+                                release.version,
+                                release
+                                    .requires_python
+                                    .as_deref()
+                                    .unwrap_or("an unsupported version")
+                            ),
+                        },
+                        Err(reason) => CandidateDependencyOutcome::Unknown { reason },
                     }
                 }
                 DependencyResolution::NoMatchingRelease => {
@@ -470,7 +484,7 @@ pub fn compatible_python_versions_for_environment(
             continue;
         }
 
-        if compatible_python_versions(&applicable_releases)
+        if compatible_python_versions(&applicable_releases)?
             .iter()
             .any(|version| version == candidate)
         {
@@ -481,17 +495,23 @@ pub fn compatible_python_versions_for_environment(
     Ok(compatible_versions)
 }
 
-fn python_version_satisfies(version: &str, requirement: &str) -> bool {
-    let (Ok(version), Ok(specifiers)) = (
-        version.parse::<pep440_rs::Version>(),
-        requirement.parse::<pep440_rs::VersionSpecifiers>(),
-    ) else {
-        return false;
-    };
+fn parse_requires_python(requirement: &str) -> Result<pep440_rs::VersionSpecifiers, String> {
+    if requirement.trim().is_empty() {
+        return Err("specifier set cannot be empty".to_owned());
+    }
 
+    requirement
+        .parse::<pep440_rs::VersionSpecifiers>()
+        .map_err(|error| error.to_string())
+}
+
+fn version_satisfies_specifiers(
+    version: &pep440_rs::Version,
+    specifiers: &pep440_rs::VersionSpecifiers,
+) -> bool {
     specifiers
         .iter()
-        .all(|specifier| specifier.contains(&version))
+        .all(|specifier| specifier.contains(version))
 }
 
 pub(crate) fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
@@ -724,6 +744,44 @@ mod tests {
     }
 
     #[test]
+    fn requires_python_specifiers_respect_operator_boundaries() {
+        let cases = [
+            ("~=3.8", "3.8", true),
+            ("~=3.8", "4.0", false),
+            (">=2.7,!=3.0.*,!=3.1.*", "3.0.9", false),
+            (">=2.7,!=3.0.*,!=3.1.*", "3.2", true),
+            ("==3.*", "3.99", true),
+            ("==3.*", "4.0", false),
+            ("!=3.12.*", "3.12.8", false),
+            ("!=3.12.*", "3.13", true),
+        ];
+
+        for (requirement, python_version, expected_eligible) in cases {
+            let metadata = package_metadata(&[("1.0.0", requirement)]);
+            let selection =
+                select_package_release_for_python(&metadata, None, python_version).unwrap();
+            let eligible = matches!(
+                selection.resolution,
+                CandidatePackageReleaseResolution::Resolved(_)
+            );
+
+            assert_eq!(
+                eligible, expected_eligible,
+                "unexpected result for Requires-Python {requirement:?} and Python {python_version}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_candidate_python_version_is_an_analysis_error() {
+        let metadata = package_metadata(&[("1.0.0", ">=3.7")]);
+        let error = select_package_release_for_python(&metadata, None, "not-a-version")
+            .expect_err("invalid candidate versions must be reported");
+
+        assert!(error.contains("Invalid Python version"));
+    }
+
+    #[test]
     fn yanked_releases_are_skipped_unless_the_dependency_is_exactly_pinned() {
         let mut metadata = package_metadata(&[("1.0.0", ">=3.7"), ("2.0.0", ">=3.7")]);
         metadata.releases[1].yanked = true;
@@ -823,10 +881,30 @@ mod tests {
 
         let selection = select_package_release_for_python(&metadata, Some(">=1.0"), "3.7").unwrap();
 
-        assert!(matches!(
-            selection.resolution,
-            CandidatePackageReleaseResolution::Unknown { .. }
-        ));
+        let CandidatePackageReleaseResolution::Unknown { reason } = selection.resolution else {
+            panic!("malformed Requires-Python metadata must remain unknown");
+        };
+        assert!(reason.contains("release 1.0.0"));
+        assert!(reason.contains("Requires-Python metadata '>=not-a-version'"));
+    }
+
+    #[test]
+    fn malformed_requires_python_is_unknown_for_a_preselected_release() {
+        let analyses = [analysis(
+            dependency("example", None),
+            DependencyResolution::Resolved(release(Some("this-is-not-a-valid-specifier"))),
+        )];
+
+        let candidates = analyze_python_versions(&analyses, None).unwrap();
+
+        assert!(candidates.iter().all(|candidate| {
+            candidate.status == CompatibilityStatus::Unknown
+                && matches!(
+                    &candidate.dependencies[0].outcome,
+                    CandidateDependencyOutcome::Unknown { reason }
+                        if reason.contains("invalid Requires-Python metadata")
+                )
+        }));
     }
 
     #[test]

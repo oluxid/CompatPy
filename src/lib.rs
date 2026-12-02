@@ -1005,7 +1005,7 @@ dependencies = [
 
         let releases = vec![release1, release2, release3];
 
-        let compatible = super::compatible_python_versions(&releases);
+        let compatible = super::compatible_python_versions(&releases).unwrap();
 
         assert_eq!(
             compatible,
@@ -1031,7 +1031,7 @@ dependencies = [
 
         let releases = vec![release];
 
-        let compatible = super::compatible_python_versions(&releases);
+        let compatible = super::compatible_python_versions(&releases).unwrap();
 
         assert_eq!(
             compatible,
@@ -1060,7 +1060,7 @@ dependencies = [
             yanked_reason: None,
         };
 
-        let compatible = super::compatible_python_versions(&[release]);
+        let compatible = super::compatible_python_versions(&[release]).unwrap();
 
         assert_eq!(
             compatible,
@@ -1076,6 +1076,82 @@ dependencies = [
                 "3.15".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn compatible_python_versions_uses_full_pep440_requires_python_semantics() {
+        let cases: [(&str, &[&str]); 4] = [
+            (
+                "~=3.8",
+                &["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"],
+            ),
+            (
+                ">=2.7,!=3.0.*,!=3.1.*",
+                &[
+                    "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15",
+                ],
+            ),
+            (
+                "==3.*",
+                &[
+                    "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15",
+                ],
+            ),
+            (
+                "!=3.12.*",
+                &["3.7", "3.8", "3.9", "3.10", "3.11", "3.13", "3.14", "3.15"],
+            ),
+        ];
+
+        for (requirement, expected) in cases {
+            let release = super::PackageRelease {
+                version: "1.0.0".to_owned(),
+                requires_python: Some(requirement.to_owned()),
+                yanked: false,
+                yanked_reason: None,
+            };
+            let compatible =
+                super::compatible_python_versions(&[release]).expect("valid PEP 440 specifier");
+
+            assert_eq!(
+                compatible.iter().map(String::as_str).collect::<Vec<_>>(),
+                expected,
+                "unexpected candidates for Requires-Python {requirement:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_requires_python_is_reported_as_an_error() {
+        for requirement in [
+            "this-is-not-a-valid-specifier",
+            ">=not-a-version",
+            "",
+            " \t ",
+        ] {
+            let release = super::PackageRelease {
+                version: "1.0.0".to_owned(),
+                requires_python: Some(requirement.to_owned()),
+                yanked: false,
+                yanked_reason: None,
+            };
+
+            let error = super::compatible_python_versions(&[release])
+                .expect_err("malformed metadata must not become incompatibility");
+
+            assert!(
+                error.contains("invalid Requires-Python metadata"),
+                "unexpected error for {requirement:?}: {error}"
+            );
+            assert!(
+                error.contains("release 1.0.0"),
+                "missing release context: {error}"
+            );
+            assert!(
+                error.contains(requirement),
+                "missing original specifier context: {error}"
+            );
+        }
     }
 
     // Verify support for compatible release operator.
@@ -1321,7 +1397,7 @@ dependencies = [
             yanked: false,
             yanked_reason: None,
         };
-        assert!(super::compatible_python_versions(&[release]).is_empty());
+        assert!(super::compatible_python_versions(&[release]).is_err());
 
         let metadata = super::PackageMetadata {
             name: "example".to_owned(),
