@@ -43,7 +43,7 @@ jobs:
           set -euo pipefail
 
           TAG=$(jq -er '.[0].tag | select(type == "string" and length > 0)' <<< "$RELEASES")
-          gh workflow run release.yml --ref "$TAG"
+          gh workflow run release.yml --ref main --field "release_tag=$TAG"
 
       - name: Create or update release PR
         uses: release-plz/action@v0.5.148
