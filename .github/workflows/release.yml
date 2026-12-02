@@ -2,6 +2,11 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to build and publish when dispatching from a branch.
+        required: false
+        type: string
   push:
     tags:
       - "v*"
@@ -16,10 +21,14 @@ jobs:
   validate:
     name: Validate release
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release_tag || github.ref_name }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -29,7 +38,7 @@ jobs:
       - name: Validate stable SemVer version
         shell: bash
         run: |
-          TAG="$GITHUB_REF_NAME"
+          TAG="$RELEASE_TAG"
 
           if [[ "$TAG" != v* ]]; then
             echo "Expected tag format: vMAJOR.MINOR.PATCH"
@@ -73,11 +82,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release_tag || github.ref_name }}
 
       - name: Create or update draft release notes
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
@@ -168,6 +179,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref_name }}
 
       - name: Install OpenSSL and build dependencies (Linux)
         if: runner.os == 'Linux'
@@ -253,7 +266,7 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
@@ -271,7 +284,7 @@ jobs:
         with:
           bin: compatpy
           target: ${{ matrix.target }}
-          ref: refs/tags/${{ github.ref_name }}
+          ref: refs/tags/${{ inputs.release_tag || github.ref_name }}
           token: ${{ github.token }}
           locked: true
           profile: ${{ matrix.profile }}
@@ -290,6 +303,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release_tag || github.ref_name }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -324,7 +339,7 @@ jobs:
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           $msi = Get-ChildItem "target/wix" -Filter "*.msi" |
             Select-Object -First 1
@@ -343,6 +358,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release_tag || github.ref_name }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -364,7 +381,7 @@ jobs:
       - name: Publish draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
           REPOSITORY: ${{ github.repository }}
         shell: bash
         run: |
