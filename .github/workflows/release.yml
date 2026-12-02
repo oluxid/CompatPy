@@ -148,8 +148,9 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             profile: release-linux
+          # Keep the runner's amd64 packages aligned with the Noble ARM64 ports below.
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-24.04
             profile: release-linux
           - target: x86_64-pc-windows-msvc
             os: windows-latest
