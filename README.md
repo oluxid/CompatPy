@@ -242,6 +242,8 @@ Bug reports, tests, and focused improvements are welcome.
 - Open an issue to discuss larger changes before implementing them.
 - Include tests for behavior changes where appropriate.
 - Keep documentation aligned with the behavior implemented in the code.
+- Use [Conventional Commits](CONVENTIONAL_COMMITS.md) for commit messages and
+  release automation.
 
 ## License
 
