@@ -25,13 +25,17 @@ pub use cli::{Command, VERSION, parse_args};
 pub use compatibility::{
     CandidateAnalysis, CandidateDependencyOutcome, CandidateDependencyResult,
     CandidatePackageReleaseResolution, CandidatePackageReleaseSelection, CompatibilityStatus,
-    DependencyAnalysis, DependencyResolution, PackageReleaseSelection, PythonVersionRange,
+    DependencyAnalysis, DependencyResolution, PackageReleaseSelection, ProjectCandidateAnalysis,
+    PythonVersionRange, analyze_project_python_versions, analyze_project_python_versions_in_range,
     analyze_python_versions, analyze_python_versions_in_range, compatible_python_versions,
     compatible_python_versions_for_environment,
     compatible_python_versions_for_environment_in_range, compatible_python_versions_in_range,
     select_package_release, select_package_release_for_python,
 };
-pub use dependencies::{Dependency, dependency_applies_to_environment, discover_dependencies};
+pub use dependencies::{
+    Dependency, DiscoveredProject, ProjectOptions, dependency_applies_to_environment,
+    discover_dependencies, discover_project,
+};
 pub use pypi::{PackageMetadata, PackageRelease, fetch_pypi_metadata};
 pub use requirements::{ParsedRequirement, parse_requirement};
 
@@ -53,10 +57,11 @@ use pypi::parse_pypi_metadata;
 mod tests {
 
     use super::{
-        Command, Dependency, PackageRelease, ParsedRequirement, RequirementLineKind,
-        classify_requirement_line, dependency_applies_to_environment, discover_dependencies,
-        local_requirement_diagnostic, normalize_package_name, parse_args, parse_requirement,
-        resolve_local_path, select_package_release,
+        Command, Dependency, PackageRelease, ParsedRequirement, ProjectOptions,
+        RequirementLineKind, classify_requirement_line, dependency_applies_to_environment,
+        discover_dependencies, discover_project, local_requirement_diagnostic,
+        normalize_package_name, parse_args, parse_requirement, resolve_local_path,
+        select_package_release,
     };
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -273,8 +278,10 @@ dependencies = [
         .unwrap();
 
         let dependencies = discover_dependencies(&project).unwrap();
+        let project_metadata = discover_project(&project, &ProjectOptions::default()).unwrap();
 
         assert_eq!(dependencies.len(), 2);
+        assert_eq!(project_metadata.requires_python, None);
 
         assert_eq!(dependencies[0].name, "flask");
         assert_eq!(dependencies[0].specifier, None);
@@ -283,6 +290,319 @@ dependencies = [
         assert_eq!(dependencies[1].name, "requests");
         assert_eq!(dependencies[1].specifier, Some(">=2.0".to_owned()));
         assert_eq!(dependencies[1].marker, None);
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn discovers_project_dependencies_without_name_or_validating_unrelated_metadata() {
+        let project = temporary_project();
+        let pyproject = project.join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            r#"[project]
+requires-python = ">=3.9"
+dependencies = ["requests>=2.0"]
+authors = 42
+readme = false
+"#,
+        )
+        .unwrap();
+
+        let discovered = discover_project(&project, &ProjectOptions::default()).unwrap();
+
+        assert_eq!(discovered.requires_python.as_deref(), Some(">=3.9"));
+        assert_eq!(discovered.dependencies.len(), 1);
+        assert_eq!(discovered.dependencies[0].name, "requests");
+        assert_eq!(discovered.dependencies[0].source, pyproject);
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn discovers_project_python_constraint_and_selects_optional_groups() {
+        let project = temporary_project();
+        let pyproject = project.join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            r#"[project]
+requires-python = ">=3.9,<3.14"
+dependencies = ["base-package>=1"]
+
+[project.optional-dependencies]
+qa = ["pytest>=7; python_version >= '3.10'", "base-package>=1"]
+docs = ["sphinx[markdown]>=7"]
+"#,
+        )
+        .unwrap();
+
+        let default = discover_project(&project, &ProjectOptions::default()).unwrap();
+        assert_eq!(default.requires_python.as_deref(), Some(">=3.9,<3.14"));
+        assert_eq!(default.dependencies.len(), 1);
+        assert_eq!(default.dependencies[0].name, "base-package");
+        assert!(
+            !default
+                .dependencies
+                .iter()
+                .any(|dependency| { dependency.name == "pytest" || dependency.name == "sphinx" })
+        );
+
+        let selected = discover_project(
+            &project,
+            &ProjectOptions {
+                optional_groups: vec!["QA".to_owned(), "docs".to_owned()],
+            },
+        )
+        .unwrap();
+        assert_eq!(selected.requires_python.as_deref(), Some(">=3.9,<3.14"));
+        assert_eq!(selected.dependencies.len(), 3);
+
+        let pytest = selected
+            .dependencies
+            .iter()
+            .find(|dependency| dependency.name == "pytest")
+            .unwrap();
+        assert_eq!(pytest.marker.as_deref(), Some("python_version >= '3.10'"));
+        assert!(pytest.extras.is_empty());
+        assert_eq!(pytest.source, pyproject);
+
+        let sphinx = selected
+            .dependencies
+            .iter()
+            .find(|dependency| dependency.name == "sphinx")
+            .unwrap();
+        assert_eq!(sphinx.extras, vec!["markdown"]);
+        assert_eq!(sphinx.marker, None);
+        assert_eq!(sphinx.source, pyproject);
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn optional_group_selection_uses_pep685_name_normalization() {
+        let project = temporary_project();
+        fs::write(
+            project.join("pyproject.toml"),
+            r#"[project]
+[project.optional-dependencies]
+"Test.Group" = ["pytest>=8"]
+"#,
+        )
+        .unwrap();
+
+        let discovered = discover_project(
+            &project,
+            &ProjectOptions {
+                optional_groups: vec!["test_group".to_owned()],
+            },
+        )
+        .unwrap();
+
+        assert_eq!(discovered.dependencies.len(), 1);
+        assert_eq!(discovered.dependencies[0].name, "pytest");
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn accepts_each_individual_pep685_group_separator() {
+        for group in ["foo.bar", "foo-bar", "foo_bar"] {
+            let project = temporary_project();
+            let pyproject = project.join("pyproject.toml");
+            fs::write(
+                &pyproject,
+                format!("[project]\n[project.optional-dependencies]\n{group:?} = ['package>=1']\n"),
+            )
+            .unwrap();
+
+            let discovered = discover_project(
+                &project,
+                &ProjectOptions {
+                    optional_groups: vec![group.to_owned()],
+                },
+            )
+            .unwrap();
+
+            assert_eq!(discovered.dependencies.len(), 1, "group: {group}");
+            assert_eq!(discovered.dependencies[0].name, "package");
+
+            fs::remove_dir_all(project).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_declared_optional_group_name_with_path() {
+        let project = temporary_project();
+        let pyproject = project.join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            "[project]\n[project.optional-dependencies]\n'bad group' = []\n",
+        )
+        .unwrap();
+
+        let error = discover_project(&project, &ProjectOptions::default()).unwrap_err();
+        assert!(error.contains(&pyproject.display().to_string()));
+        assert!(error.contains("invalid optional-dependency group name"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn rejects_declared_optional_group_names_with_consecutive_separators() {
+        for group in ["foo..bar", "foo--bar", "foo._bar"] {
+            let project = temporary_project();
+            let pyproject = project.join("pyproject.toml");
+            fs::write(
+                &pyproject,
+                format!("[project]\n[project.optional-dependencies]\n{group:?} = []\n"),
+            )
+            .unwrap();
+
+            let error = discover_project(&project, &ProjectOptions::default()).unwrap_err();
+            assert!(error.contains(&pyproject.display().to_string()));
+            assert!(error.contains("invalid optional-dependency group name"));
+            assert!(error.contains(group));
+
+            fs::remove_dir_all(project).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_selected_optional_group_name_with_path() {
+        let project = temporary_project();
+        let pyproject = project.join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            "[project]\n[project.optional-dependencies]\ndev = []\n",
+        )
+        .unwrap();
+
+        let error = discover_project(
+            &project,
+            &ProjectOptions {
+                optional_groups: vec!["bad group".to_owned()],
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains(&pyproject.display().to_string()));
+        assert!(error.contains("invalid selected optional-dependency group name"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn rejects_selected_optional_group_names_with_consecutive_separators() {
+        for group in ["foo..bar", "foo--bar", "foo._bar"] {
+            let project = temporary_project();
+            let pyproject = project.join("pyproject.toml");
+            fs::write(
+                &pyproject,
+                "[project]\n[project.optional-dependencies]\ndev = []\n",
+            )
+            .unwrap();
+
+            let error = discover_project(
+                &project,
+                &ProjectOptions {
+                    optional_groups: vec![group.to_owned()],
+                },
+            )
+            .unwrap_err();
+            assert!(error.contains(&pyproject.display().to_string()));
+            assert!(error.contains("invalid selected optional-dependency group name"));
+            assert!(error.contains(group));
+
+            fs::remove_dir_all(project).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_optional_group_names_that_collide_after_pep685_normalization() {
+        let project = temporary_project();
+        let pyproject = project.join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            "[project]\n[project.optional-dependencies]\ndev-test = []\ndev_test = []\n",
+        )
+        .unwrap();
+
+        let error = discover_project(&project, &ProjectOptions::default()).unwrap_err();
+        assert!(error.contains(&pyproject.display().to_string()));
+        assert!(error.contains("normalize to the same name"));
+        assert!(error.contains("dev-test"));
+        assert!(error.contains("dev_test"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn validates_malformed_unselected_optional_dependency_groups() {
+        let project = temporary_project();
+        let pyproject = project.join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            "[project]\ndependencies = ['base-package']\n[project.optional-dependencies]\ndocs = ['package >>> 1']\n",
+        )
+        .unwrap();
+
+        let error = discover_project(&project, &ProjectOptions::default()).unwrap_err();
+        assert!(error.contains(&pyproject.display().to_string()));
+        assert!(error.contains("[project.optional-dependencies].docs[0]"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn unknown_optional_group_error_includes_pyproject_path() {
+        let project = temporary_project();
+        let pyproject = project.join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            "[project]\n[project.optional-dependencies]\ndev = []\n",
+        )
+        .unwrap();
+
+        let error = discover_project(
+            &project,
+            &ProjectOptions {
+                optional_groups: vec!["missing".to_owned()],
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains(&pyproject.display().to_string()));
+        assert!(error.contains("unknown optional-dependency group"));
+        assert!(error.contains("missing"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn malformed_project_metadata_errors_include_pyproject_path() {
+        let project = temporary_project();
+        let pyproject = project.join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            "[project]\nrequires-python = 'not a specifier'\n",
+        )
+        .unwrap();
+
+        let error = discover_project(&project, &ProjectOptions::default()).unwrap_err();
+        assert!(error.contains(&pyproject.display().to_string()));
+        assert!(error.contains("[project].requires-python"));
+
+        fs::write(&pyproject, "[project]\ndependencies = ['package >>> 1']\n").unwrap();
+        let error = discover_project(&project, &ProjectOptions::default()).unwrap_err();
+        assert!(error.contains(&pyproject.display().to_string()));
+        assert!(error.contains("[project].dependencies[0]"));
+
+        fs::write(
+            &pyproject,
+            "[project]\n[project.optional-dependencies]\ndev = ['package >>> 1']\n",
+        )
+        .unwrap();
+        let error = discover_project(&project, &ProjectOptions::default()).unwrap_err();
+        assert!(error.contains(&pyproject.display().to_string()));
+        assert!(error.contains("[project.optional-dependencies].dev[0]"));
 
         fs::remove_dir_all(project).unwrap();
     }
@@ -2710,21 +3030,57 @@ dependencies = ["requests>=2.0", "Flask"]
     }
 
     #[test]
-    fn skips_editable_local_project_with_invalid_metadata_and_continues() {
+    fn skips_malformed_editable_local_projects_and_continues_discovery() {
         let project = temporary_project();
-        let local_project = project.join("local_package");
-        fs::create_dir_all(&local_project).unwrap();
-        fs::write(local_project.join("pyproject.toml"), "[project\n").unwrap();
+        let malformed_toml_project = project.join("malformed_toml");
+        let malformed_dependency_project = project.join("malformed_dependency");
+        let valid_local_project = project.join("valid_local");
+        fs::create_dir_all(&malformed_toml_project).unwrap();
+        fs::create_dir_all(&malformed_dependency_project).unwrap();
+        fs::create_dir_all(&valid_local_project).unwrap();
+        fs::write(malformed_toml_project.join("pyproject.toml"), "[project\n").unwrap();
+        fs::write(
+            malformed_dependency_project.join("pyproject.toml"),
+            "[project]\ndependencies = ['package >>> 1']\n",
+        )
+        .unwrap();
+        fs::write(
+            valid_local_project.join("pyproject.toml"),
+            r#"[project]
+dependencies = ["requests>=2.0"]
+requires-python = "not a specifier"
+authors = 42
+
+[project.optional-dependencies]
+'bad group' = ["package >>> 1"]
+"#,
+        )
+        .unwrap();
+        let root_pyproject = project.join("pyproject.toml");
+        fs::write(
+            &root_pyproject,
+            "[project]\ndependencies = ['root-package>=1']\n",
+        )
+        .unwrap();
         fs::write(
             project.join("requirements.txt"),
-            "-e ./local_package\nflask==3.0\n",
+            "-e ./malformed_toml\n-e ./malformed_dependency\n-e ./valid_local\nflask==3.0\n",
         )
         .unwrap();
 
         let dependencies = discover_dependencies(&project).unwrap();
 
-        assert_eq!(dependencies.len(), 1);
-        assert_eq!(dependencies[0].name, "flask");
+        assert_eq!(dependencies.len(), 3);
+        assert!(dependencies.iter().any(|dependency| {
+            dependency.name == "flask" && dependency.source == project.join("requirements.txt")
+        }));
+        assert!(dependencies.iter().any(|dependency| {
+            dependency.name == "root-package" && dependency.source == root_pyproject
+        }));
+        assert!(dependencies.iter().any(|dependency| {
+            dependency.name == "requests"
+                && dependency.source == valid_local_project.join("pyproject.toml")
+        }));
 
         fs::remove_dir_all(project).unwrap();
     }

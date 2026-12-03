@@ -412,18 +412,18 @@ automatically.
   - [x] Parse package names and version specifiers from those entries.
   - [x] Normalize discovered names and retain the `pyproject.toml` source path.
   - [x] Verify unpinned and version-constrained entries are both represented in the result.
-- [ ] Read optional-dependency groups from `pyproject.toml`.
-  - [ ] Parse and validate the `project.optional-dependencies` table and each PEP 508 entry.
-  - [ ] Add a library option to select optional groups explicitly.
-  - [ ] Add a CLI option to select one or more groups and reject unknown group names.
-  - [ ] Activate dependencies from selected groups only and test default exclusion.
-  - [ ] Test a selected group's marker and extra behavior in the compatibility result.
-- [ ] Read PEP 621 `requires-python`.
-  - [ ] Parse the `[project].requires-python` field as a validated PEP 440 specifier set.
-  - [ ] Reject malformed values with `pyproject.toml` context.
-  - [ ] Intersect the project range with candidate versions before dependency checks.
-  - [ ] Report project-excluded candidates separately from dependency-excluded candidates.
-  - [ ] Test exact, lower/upper bounded, disjoint, missing, and malformed values.
+- [x] Read optional-dependency groups from `pyproject.toml`.
+  - [x] Parse and validate the `project.optional-dependencies` table and each PEP 508 entry.
+  - [x] Add a library option to select optional groups explicitly.
+  - [x] Add a CLI option to select one or more groups and reject unknown group names.
+  - [x] Activate dependencies from selected groups only and test default exclusion.
+  - [x] Test a selected group's marker and extra behavior in the compatibility result.
+- [x] Read PEP 621 `requires-python`.
+  - [x] Parse the `[project].requires-python` field as a validated PEP 440 specifier set.
+  - [x] Reject malformed values with `pyproject.toml` context.
+  - [x] Intersect the project range with candidate versions before dependency checks.
+  - [x] Report project-excluded candidates separately from dependency-excluded candidates.
+  - [x] Test exact, lower/upper bounded, disjoint, missing, and malformed values.
 - [ ] Read `setup.cfg` metadata where practical.
   - [ ] Define a narrow supported `metadata` / `options` field list before implementation.
   - [ ] Parse supported `install_requires` and `python_requires` fields without interpolation surprises.
@@ -543,14 +543,14 @@ automatically.
 
 ### Project-level restrictions
 
-- [ ] Read `requires-python` from project metadata.
-  - [ ] Read PEP 621 `project.requires-python` and validate it as PEP 440.
+- [/] Read `requires-python` from project metadata.
+  - [x] Read PEP 621 `project.requires-python` and validate it as PEP 440.
   - [ ] Read supported `setup.cfg`/ecosystem fields only after their parsers are implemented.
-  - [ ] Return source-specific parse errors for malformed project Python constraints.
-- [ ] Intersect it with dependency compatibility restrictions.
-  - [ ] Apply project-level restrictions before package resolution for each candidate.
-  - [ ] Keep dependency `Requires-Python` restrictions separate in result reasons.
-  - [ ] Test a candidate excluded by project metadata and another excluded by a dependency.
+  - [x] Return source-specific parse errors for malformed project Python constraints.
+- [x] Intersect it with dependency compatibility restrictions.
+  - [x] Apply project-level restrictions before candidate dependency analysis.
+  - [x] Keep dependency `Requires-Python` restrictions separate in result reasons.
+  - [x] Test a candidate excluded by project metadata and another excluded by a dependency.
 - [/] Handle lower and upper bounds correctly.
   - [x] Evaluate common lower/upper `Requires-Python` bounds against candidates.
   - [ ] Evaluate strict/inclusive lower and upper bounds at exact boundaries.
@@ -802,11 +802,11 @@ automatically.
   - [ ] Activate only matching `extra`-conditioned `Requires-Dist` declarations.
   - [ ] Merge repeated requests for the same package's extras without losing base requirements.
   - [ ] Test matching, non-matching, multiple, and recursively requested extras.
-- [ ] Include optional dependencies only when requested or configured.
-  - [ ] Exclude every optional group by default.
-  - [ ] Activate only explicitly named groups from project metadata.
-  - [ ] Reject unknown group names with a source-aware diagnostic.
-  - [ ] Test default exclusion and each independently selected group.
+- [x] Include optional dependencies only when requested or configured.
+  - [x] Exclude every optional group by default.
+  - [x] Activate only explicitly named groups from project metadata.
+  - [x] Reject unknown group names with a source-aware diagnostic.
+  - [x] Test default exclusion and each independently selected group.
 
 ---
 

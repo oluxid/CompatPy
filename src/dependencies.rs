@@ -1,7 +1,9 @@
+use crate::compatibility::parse_requires_python;
 use crate::package_name::normalize_package_name;
 use owo_colors::{OwoColorize, Stream};
 use pep440_rs::Version;
 use pep508_rs::{MarkerEnvironment, Requirement, VerbatimUrl};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +15,22 @@ pub struct Dependency {
     pub url: Option<String>,
     pub marker: Option<String>,
     pub source: PathBuf,
+}
+
+/// Options for discovering a project's dependencies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectOptions {
+    /// PEP 621 optional-dependency groups to include.
+    pub optional_groups: Vec<String>,
+}
+
+/// Project metadata and dependencies discovered from supported files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscoveredProject {
+    /// The project's validated PEP 440 `requires-python` specifier, if declared.
+    pub requires_python: Option<String>,
+    /// Requirements from supported files and selected optional groups.
+    pub dependencies: Vec<Dependency>,
 }
 
 pub fn dependency_applies_to_environment(
@@ -111,52 +129,79 @@ pub fn dependency_applies_to_python_version(
 }
 
 pub fn discover_dependencies(project_path: &Path) -> Result<Vec<Dependency>, String> {
+    Ok(discover_project(project_path, &ProjectOptions::default())?.dependencies)
+}
+
+/// Discovers a project's dependencies and PEP 621 metadata.
+///
+/// Optional dependency groups are excluded unless named in `options`. All group
+/// declarations are validated, including groups that are not selected. Group
+/// names follow PEP 685 normalization.
+pub fn discover_project(
+    project_path: &Path,
+    options: &ProjectOptions,
+) -> Result<DiscoveredProject, String> {
     test_debug!(
-        "discover_dependencies: project path '{}'",
+        "discover_project: project path '{}'",
         project_path.display()
     );
-    let mut dependencies = Vec::new();
+    let mut project = DiscoveredProject::default();
 
     let files = dependency_files(project_path)?;
     test_debug!(
-        "discover_dependencies: found {} candidate file(s): {files:?}",
+        "discover_project: found {} candidate file(s): {files:?}",
         files.len()
     );
 
     for path in files {
-        test_debug!("discover_dependencies: reading '{}'", path.display());
+        test_debug!("discover_project: reading '{}'", path.display());
         let contents = fs::read_to_string(&path)
             .map_err(|error| format!("failed to read '{}': {error}", path.display()))?;
         test_debug!(
-            "discover_dependencies: contents of '{}':\n{}",
+            "discover_project: contents of '{}':\n{}",
             path.display(),
             contents
         );
 
         if path.file_name().and_then(|name| name.to_str()) == Some("pyproject.toml") {
-            test_debug!(
-                "discover_dependencies: parsing '{}' as pyproject.toml",
-                path.display()
-            );
-            discover_from_pyproject(&contents, &path, &mut dependencies)?;
+            if path == project_path.join("pyproject.toml") {
+                let discovered = discover_from_pyproject(&contents, &path, options)?;
+                project.requires_python = discovered.requires_python;
+                project.dependencies.extend(discovered.dependencies);
+            } else {
+                let discovered =
+                    discover_from_pyproject(&contents, &path, &ProjectOptions::default())?;
+                project.dependencies.extend(discovered.dependencies);
+            }
         } else {
             test_debug!(
-                "discover_dependencies: parsing '{}' as requirements",
+                "discover_project: parsing '{}' as requirements",
                 path.display()
             );
-            discover_from_requirements(&contents, &path, &mut dependencies)?;
+            discover_from_requirements(&contents, &path, &mut project.dependencies)?;
         }
     }
 
-    dependencies.sort_by(|left, right| {
+    if !options.optional_groups.is_empty() && !project_path.join("pyproject.toml").is_file() {
+        return Err(format!(
+            "{}: requested optional dependency group(s), but no PEP 621 project metadata was found",
+            project_path.join("pyproject.toml").display()
+        ));
+    }
+
+    let mut seen = BTreeSet::new();
+    project
+        .dependencies
+        .retain(|dependency| seen.insert(dependency.clone()));
+    project.dependencies.sort_by(|left, right| {
         left.name
             .cmp(&right.name)
             .then_with(|| right.specifier.cmp(&left.specifier))
             .then_with(|| left.marker.cmp(&right.marker))
             .then_with(|| left.source.cmp(&right.source))
     });
-    test_debug!("discover_dependencies: final dependencies: {dependencies:#?}");
-    Ok(dependencies)
+    test_debug!("discover_project: final project metadata: {project:#?}");
+    Ok(project)
 }
 
 fn dependency_files(project_path: &Path) -> Result<Vec<PathBuf>, String> {
@@ -475,29 +520,195 @@ fn discover_from_requirements(
 fn discover_from_pyproject(
     contents: &str,
     source: &Path,
-    dependencies: &mut Vec<Dependency>,
-) -> Result<(), String> {
+    options: &ProjectOptions,
+) -> Result<DiscoveredProject, String> {
     let document: toml::Value = toml::from_str(contents)
         .map_err(|error| format!("failed to parse '{}': {error}", source.display()))?;
     test_debug!("pyproject: parsed document: {document:#?}");
 
-    if let Some(array) = document
-        .get("project")
-        .and_then(|project| project.get("dependencies"))
-        .and_then(toml::Value::as_array)
-    {
-        test_debug!(
-            "pyproject: found {} project dependency item(s)",
-            array.len()
-        );
-        for dependency in array.iter().filter_map(toml::Value::as_str) {
-            test_debug!("pyproject: parsing dependency {dependency:?}");
-            add_requirement(dependency, source, None, dependencies)?;
-        }
-    } else {
-        test_debug!("pyproject: no project.dependencies array found");
+    let selected_groups = normalize_selected_groups(&options.optional_groups, source)?;
+    let mut discovered = DiscoveredProject::default();
+    let Some(project) = document.get("project") else {
+        ensure_requested_groups_exist(&selected_groups, &BTreeSet::new(), source)?;
+        return Ok(discovered);
+    };
+    let project = project
+        .as_table()
+        .ok_or_else(|| format!("{}: [project] metadata must be a table", source.display()))?;
+
+    if let Some(requires_python) = project.get("requires-python") {
+        let requirement = requires_python.as_str().ok_or_else(|| {
+            format!(
+                "{}: [project].requires-python must be a PEP 440 string",
+                source.display()
+            )
+        })?;
+        parse_requires_python(requirement).map_err(|error| {
+            format!(
+                "{}: invalid [project].requires-python value {requirement:?}: {error}",
+                source.display()
+            )
+        })?;
+        discovered.requires_python = Some(requirement.to_owned());
     }
 
+    if let Some(dependencies) = project.get("dependencies") {
+        parse_pyproject_requirement_array(
+            dependencies,
+            "[project].dependencies",
+            source,
+            &mut discovered.dependencies,
+        )?;
+    }
+
+    let mut available_groups = BTreeSet::new();
+    if let Some(optional_dependencies) = project.get("optional-dependencies") {
+        let groups = optional_dependencies.as_table().ok_or_else(|| {
+            format!(
+                "{}: [project].optional-dependencies must be a table of arrays",
+                source.display()
+            )
+        })?;
+        let mut original_names = BTreeMap::new();
+
+        for (group_name, requirements) in groups {
+            let normalized = normalize_optional_group_name(group_name).ok_or_else(|| {
+                format!(
+                    "{}: invalid optional-dependency group name {group_name:?}",
+                    source.display()
+                )
+            })?;
+            if let Some(previous) = original_names.insert(normalized.clone(), group_name) {
+                return Err(format!(
+                    "{}: optional-dependency group names {previous:?} and {group_name:?} normalize to the same name",
+                    source.display()
+                ));
+            }
+            available_groups.insert(normalized.clone());
+
+            let mut group_dependencies = Vec::new();
+            parse_pyproject_requirement_array(
+                requirements,
+                &format!("[project.optional-dependencies].{group_name}"),
+                source,
+                &mut group_dependencies,
+            )?;
+            if selected_groups.contains(&normalized) {
+                discovered.dependencies.extend(group_dependencies);
+            }
+        }
+    }
+
+    ensure_requested_groups_exist(&selected_groups, &available_groups, source)?;
+    Ok(discovered)
+}
+
+fn parse_pyproject_requirement_array(
+    value: &toml::Value,
+    field: &str,
+    source: &Path,
+    dependencies: &mut Vec<Dependency>,
+) -> Result<(), String> {
+    let requirements = value.as_array().ok_or_else(|| {
+        format!(
+            "{}: {field} must be an array of PEP 508 requirement strings",
+            source.display()
+        )
+    })?;
+
+    for (index, value) in requirements.iter().enumerate() {
+        let requirement = value.as_str().ok_or_else(|| {
+            format!(
+                "{}: {field}[{index}] must be a PEP 508 requirement string",
+                source.display()
+            )
+        })?;
+        let dependency = parse_pyproject_requirement(requirement, source, field, index)?;
+        if !dependencies.contains(&dependency) {
+            dependencies.push(dependency);
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_pyproject_requirement(
+    requirement: &str,
+    source: &Path,
+    field: &str,
+    index: usize,
+) -> Result<Dependency, String> {
+    let location = format!("{}: {field}[{index}]", source.display());
+    let working_dir = source.parent().unwrap_or_else(|| Path::new("."));
+    Requirement::<VerbatimUrl>::parse(requirement, working_dir).map_err(|error| {
+        format!("{location}: invalid PEP 508 requirement {requirement:?}: {error}")
+    })?;
+
+    let mut parsed = Vec::new();
+    add_requirement(requirement, source, None, &mut parsed).map_err(|error| {
+        format!("{location}: invalid PEP 508 requirement {requirement:?}: {error}")
+    })?;
+    if parsed.len() != 1 {
+        return Err(format!(
+            "{location}: unsupported PEP 508 requirement {requirement:?}"
+        ));
+    }
+    parsed
+        .pop()
+        .ok_or_else(|| format!("{location}: missing parsed PEP 508 requirement"))
+}
+
+fn normalize_optional_group_name(name: &str) -> Option<String> {
+    let mut normalized = String::new();
+    let mut previous_was_separator = false;
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() {
+            normalized.push(character.to_ascii_lowercase());
+            previous_was_separator = false;
+        } else if matches!(character, '.' | '_' | '-')
+            && !normalized.is_empty()
+            && !previous_was_separator
+        {
+            normalized.push('-');
+            previous_was_separator = true;
+        } else {
+            return None;
+        }
+    }
+
+    (!previous_was_separator && !normalized.is_empty()).then_some(normalized)
+}
+
+fn normalize_selected_groups(
+    selected_groups: &[String],
+    source: &Path,
+) -> Result<BTreeSet<String>, String> {
+    selected_groups
+        .iter()
+        .map(|group| {
+            normalize_optional_group_name(group).ok_or_else(|| {
+                format!(
+                    "{}: invalid selected optional-dependency group name {group:?}",
+                    source.display()
+                )
+            })
+        })
+        .collect()
+}
+
+fn ensure_requested_groups_exist(
+    selected_groups: &BTreeSet<String>,
+    available_groups: &BTreeSet<String>,
+    source: &Path,
+) -> Result<(), String> {
+    for group in selected_groups {
+        if !available_groups.contains(group) {
+            return Err(format!(
+                "{}: unknown optional-dependency group {group:?}",
+                source.display()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -540,18 +751,48 @@ fn discover_editable_local_project_metadata(
         }
     };
 
-    if let Err(error) = discover_from_pyproject(&contents, &pyproject, dependencies) {
-        let message = local_requirement_diagnostic(
-            source,
-            line_number,
-            project_path,
-            &format!("invalid metadata: {error}"),
-        );
-        eprintln!(
-            "{}: {message}",
-            "Warning".if_supports_color(Stream::Stderr, |text| text.yellow().bold().to_string())
-        );
+    match discover_editable_local_project_dependencies(&contents, &pyproject) {
+        Ok(discovered) => dependencies.extend(discovered),
+        Err(error) => {
+            let message = local_requirement_diagnostic(
+                source,
+                line_number,
+                project_path,
+                &format!("invalid metadata: {error}"),
+            );
+            eprintln!(
+                "{}: {message}",
+                "Warning"
+                    .if_supports_color(Stream::Stderr, |text| text.yellow().bold().to_string())
+            );
+        }
     }
+}
+
+fn discover_editable_local_project_dependencies(
+    contents: &str,
+    source: &Path,
+) -> Result<Vec<Dependency>, String> {
+    let document: toml::Value = toml::from_str(contents)
+        .map_err(|error| format!("failed to parse '{}': {error}", source.display()))?;
+    let Some(project) = document.get("project") else {
+        return Ok(Vec::new());
+    };
+    let project = project
+        .as_table()
+        .ok_or_else(|| format!("{}: [project] metadata must be a table", source.display()))?;
+
+    let mut dependencies = Vec::new();
+    if let Some(requirements) = project.get("dependencies") {
+        parse_pyproject_requirement_array(
+            requirements,
+            "[project].dependencies",
+            source,
+            &mut dependencies,
+        )?;
+    }
+
+    Ok(dependencies)
 }
 
 pub(crate) fn local_requirement_diagnostic(

@@ -13,6 +13,8 @@ It reports each candidate Python version as **compatible**, **incompatible**, or
 - Discover dependencies from supported requirements files and pyproject.toml.
 - Normalize Python package names.
 - Parse version constraints and PEP 508 environment markers.
+- Apply PEP 621 `project.requires-python` restrictions.
+- Include PEP 621 optional-dependency groups only when selected.
 - Retrieve release metadata from PyPI.
 - Select a matching package release using PEP 440 version ordering.
 - Check the selected release's Requires-Python metadata.
@@ -71,6 +73,7 @@ Pass the root directory of the Python project you want to inspect:
 ````sh
 compatpy /path/to/project
 compatpy /path/to/project --min-python 3.9 --max-python 3.13
+compatpy /path/to/project --optional-group test --optional-group docs
 ````
 
 On Windows PowerShell:
@@ -85,9 +88,28 @@ CompatPy scans supported project files, looks up each discovered package on PyPI
 are 3.7 and 3.15; if one bound is omitted, its default is used. For example, `--min-python 3.9`
 checks 3.9 through 3.15. Patch versions and Python major versions other than 3 are not accepted.
 
+For PEP 621 projects, `project.requires-python` further restricts the candidate versions. A
+candidate outside that constraint is reported as incompatible with a project-specific reason.
+If the field is absent, it does not restrict the configured candidate range.
+
+Optional dependencies in `[project.optional-dependencies]` are excluded by default. Select one
+or more groups with repeatable `--optional-group NAME` flags. Group names follow PEP 685 syntax
+and normalization; names that normalize to the same value are rejected. Unknown selected groups
+and malformed discovery-relevant metadata are reported with the `pyproject.toml` path. Every
+declared group is validated, including unselected groups, but only selected groups contribute
+dependencies to the analysis.
+
+Discovery is not full PEP 621 conformance validation. It validates the metadata used for
+compatibility analysis, but does not require `project.name` or validate unrelated project
+metadata. Strict PEP 621 validation, if needed, should be performed separately.
+
+Project optional-dependency groups are distinct from extras in an individual requirement such as
+`requests[security]`: the group option selects a project installation set, while `[security]`
+remains an extra requested from that package.
+
 ### Environment markers
 
-If any discovered dependency contains a PEP 508 environment marker, CompatPy requires an explicit target environment:
+If any selected dependency contains a PEP 508 environment marker, CompatPy requires an explicit target environment:
 
 ````sh
 compatpy /path/to/project --target-environment target.json
@@ -139,8 +161,14 @@ CompatPy currently discovers dependencies from these locations:
 | --- | --- |
 | requirements.txt | Requirements in the project root |
 | requirements/*.txt | Immediate .txt files in the requirements directory |
-| pyproject.toml | The project.dependencies array |
-| Editable local project | The project.dependencies array in the local project's pyproject.toml, when found through an editable local-path requirement |
+| pyproject.toml | PEP 621 `project.dependencies` and `project.requires-python`; optional-dependency groups selected with `--optional-group` |
+| Editable local project | The base `project.dependencies` array in the local project's pyproject.toml, when found through an editable local-path requirement |
+
+Editable local projects do not need `project.name` for dependency discovery. Their
+`requires-python` and optional-dependency groups are not applied to the root project analysis.
+If a local project's TOML or base dependency metadata is malformed, CompatPy warns and skips
+that local project's dependencies while continuing to discover root requirements and other
+editable local projects.
 
 For example, this pyproject.toml declaration is supported:
 
@@ -151,9 +179,33 @@ dependencies = [
     "urllib3>=1.26,<3",
     "typing-extensions; python_version < '3.11'"
 ]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "coverage[toml]>=7; python_version >= '3.9'"]
 ````
 
-Requirements are normalized and retain their source-file path in the report. Duplicate requirements are removed when their parsed dependency records are identical.
+The library API exposes `discover_project` and `ProjectOptions` for selecting project groups:
+
+````rust
+use compatpy::{ProjectOptions, discover_project};
+use std::path::Path;
+
+let project = discover_project(
+    Path::new("./my-project"),
+    &ProjectOptions {
+        optional_groups: vec!["test".to_owned()],
+    },
+)?;
+println!("Requires-Python: {:?}", project.requires_python);
+````
+
+For compatibility analysis, pass the discovered dependencies and `requires_python` to
+`analyze_project_python_versions` or `analyze_project_python_versions_in_range`; project-level
+exclusions remain separate from per-dependency outcomes.
+
+Requirements are normalized and retain their source-file path in the report. Duplicate
+requirements are removed when their parsed dependency records are identical. PEP 508 markers on
+selected optional dependencies retain the same target-environment behavior as base dependencies.
 
 ## How compatibility is evaluated
 
@@ -188,10 +240,13 @@ A candidate's overall status is determined from its applicable dependencies:
 | Status | Meaning |
 | --- | --- |
 | **Compatible** | Every applicable dependency has an eligible selected release whose Requires-Python metadata allows the candidate. |
-| **Incompatible** | At least one applicable dependency has no release matching its declared version constraint, or no matching release is eligible for the candidate. |
+| **Incompatible** | The candidate is excluded by project `requires-python`, or at least one applicable dependency has no release matching its declared version constraint or no matching release is eligible for the candidate. Project exclusions have a separate reason in the report. |
 | **Unknown** | No known incompatibility was found, but at least one applicable dependency could not be checked because its PyPI metadata was unavailable or malformed Requires-Python metadata could affect release selection. |
 
 A dependency whose marker evaluates to false is reported as **not applicable** for that candidate and does not affect its status.
+
+Candidates excluded by project `requires-python` are reported as incompatible with a separate
+project reason; dependency-level candidate checks are not performed for those candidates.
 
 An unknown result is deliberately not counted as compatible. A known incompatibility takes precedence over an unknown result when determining the candidate's overall status.
 
@@ -201,7 +256,7 @@ The output has three main parts:
 
 - **Dependency lookup:** the declared requirement, its source file, and the selected PyPI release or lookup result.
 - **Compatible Python versions:** candidates whose overall status is compatible.
-- **Candidate analysis:** the status of every candidate, followed by the outcome for each dependency.
+- **Candidate analysis:** the status of every candidate, any project-level exclusion reason, and the outcome for each dependency.
 
 A failed PyPI request produces an unknown outcome. If PyPI responds successfully but no matching release is eligible for a candidate because of the version constraint, Requires-Python, or yanked-release policy, the dependency is incompatible. These situations are reported separately.
 
@@ -216,7 +271,7 @@ CompatPy is intentionally narrower than a full package manager or environment so
 - **PyPI is the metadata source:** lookups require an internet connection and depend on the metadata published by PyPI.
 - **Direct URLs and VCS requirements are not fetched as package sources:** their package names can be parsed, but release metadata is still looked up on PyPI. CompatPy does not inspect a Git repository, URL archive, or local wheel to determine its actual metadata.
 - **Limited requirements-file directives:** pip options and non-editable local paths are not resolved as dependencies. Requirements-file include and constraint directives are not expanded.
-- **Limited pyproject.toml coverage:** only project.dependencies is read. Optional dependencies, dependency groups, Poetry-specific tables, and other tool-specific sections are not currently analyzed.
+- **Limited pyproject.toml coverage:** CompatPy reads PEP 621 dependencies, `requires-python`, and explicitly selected optional-dependency groups. PEP 735 dependency groups, Poetry-specific tables, and other tool-specific sections are not currently analyzed.
 - **Representative patch policy:** minor candidates use `X.Y.0` for `Requires-Python`; the analysis does not verify every patch release in a minor series.
 - **Python 3 candidates only:** range flags accept Python 3 `MAJOR.MINOR` values. Dynamic discovery of released Python versions and patch-specific candidate mode are not implemented.
 

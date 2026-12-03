@@ -7,8 +7,9 @@ use std::process;
 
 use compatpy::{
     CandidateDependencyOutcome, CompatibilityStatus, DependencyAnalysis, DependencyResolution,
-    PackageMetadata, PythonVersionRange, VERSION, analyze_python_versions_in_range,
-    discover_dependencies, fetch_pypi_metadata, select_package_release,
+    PackageMetadata, ProjectOptions, PythonVersionRange, VERSION,
+    analyze_project_python_versions_in_range, discover_project, fetch_pypi_metadata,
+    select_package_release,
 };
 use pep508_rs::{MarkerEnvironment, MarkerEnvironmentBuilder};
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,7 @@ struct CliOptions {
     project_path: PathBuf,
     target_environment_path: Option<PathBuf>,
     python_range: PythonVersionRange,
+    optional_groups: Vec<String>,
 }
 
 fn main() {
@@ -113,17 +115,27 @@ where
 
     let _ = writeln!(stdout, "Scanning\n{}", project_path.display());
 
-    let dependencies = match discover_dependencies(project_path) {
-        Ok(dependencies) => dependencies,
+    let project = match discover_project(
+        project_path,
+        &ProjectOptions {
+            optional_groups: options.optional_groups.clone(),
+        },
+    ) {
+        Ok(project) => project,
         Err(error) => {
             let _ = writeln!(stderr, "Error: {error}");
             return 1;
         }
     };
+    let dependencies = project.dependencies;
+    let requires_python = project.requires_python;
 
-    if dependencies.is_empty() {
+    if dependencies.is_empty() && requires_python.is_none() {
         let _ = writeln!(stdout, "No dependencies found.");
         return 0;
+    }
+    if dependencies.is_empty() {
+        let _ = writeln!(stdout, "No dependencies found.");
     }
 
     let has_markers = dependencies
@@ -200,6 +212,20 @@ where
         "Python candidate range: {} (inclusive). Each X.Y candidate is evaluated as X.Y.0 for Requires-Python; other patch releases are not verified.",
         options.python_range
     );
+    let _ = writeln!(
+        stdout,
+        "Project Requires-Python: {}",
+        requires_python.as_deref().unwrap_or("not declared")
+    );
+    let selected_groups = if options.optional_groups.is_empty() {
+        "none".to_owned()
+    } else {
+        options.optional_groups.join(", ")
+    };
+    let _ = writeln!(
+        stdout,
+        "Selected optional-dependency groups: {selected_groups}"
+    );
 
     let _ = writeln!(stdout, "\nDependencies:");
     let mut dependency_analyses = Vec::with_capacity(dependencies.len());
@@ -269,12 +295,13 @@ where
         }
     }
 
-    let analyses = analyze_python_versions_in_range(
+    let analyses = analyze_project_python_versions_in_range(
         &dependency_analyses,
         target_environment
             .as_ref()
             .map(|(_, environment)| environment),
         &options.python_range,
+        requires_python.as_deref(),
     );
 
     match analyses {
@@ -302,6 +329,10 @@ where
                     CompatibilityStatus::Unknown => "unknown",
                 };
                 let _ = writeln!(stdout, "  Python {}: {status}", candidate.python_version);
+
+                if let Some(reason) = candidate.project_exclusion_reason {
+                    let _ = writeln!(stdout, "    Project: {reason}");
+                }
 
                 for result in candidate.dependencies {
                     let detail = match result.outcome {
@@ -349,6 +380,7 @@ fn parse_options(args: &[String]) -> Result<CliOptions, String> {
     let mut target_environment_path = None;
     let mut minimum_python = None;
     let mut maximum_python = None;
+    let mut optional_groups = Vec::new();
     let mut index = 0;
 
     while index < args.len() {
@@ -383,6 +415,16 @@ fn parse_options(args: &[String]) -> Result<CliOptions, String> {
                 };
                 maximum_python = Some(version.clone());
             }
+            "--optional-group" => {
+                index += 1;
+                let Some(group) = args.get(index) else {
+                    return Err("--optional-group requires a group name".to_owned());
+                };
+                if group.starts_with('-') || group.trim().is_empty() {
+                    return Err("--optional-group requires a group name".to_owned());
+                }
+                optional_groups.push(group.clone());
+            }
             argument if argument.starts_with('-') => {
                 return Err(format!("unexpected argument '{argument}'"));
             }
@@ -403,13 +445,14 @@ fn parse_options(args: &[String]) -> Result<CliOptions, String> {
             minimum_python.as_deref(),
             maximum_python.as_deref(),
         )?,
+        optional_groups,
     })
 }
 
 fn print_usage(writer: &mut impl Write) -> io::Result<()> {
     writeln!(
         writer,
-        "Usage: compatpy <project-directory> [--target-environment <json-file>] [--min-python <MAJOR.MINOR>] [--max-python <MAJOR.MINOR>]"
+        "Usage: compatpy <project-directory> [--target-environment <json-file>] [--min-python <MAJOR.MINOR>] [--max-python <MAJOR.MINOR>] [--optional-group <NAME>]..."
     )?;
     writeln!(writer, "       compatpy --help")?;
     writeln!(writer, "       compatpy --version")?;
@@ -420,6 +463,14 @@ fn print_usage(writer: &mut impl Write) -> io::Result<()> {
     writeln!(
         writer,
         "Python minor candidates are evaluated at X.Y.0 for Requires-Python; this does not verify every patch release."
+    )?;
+    writeln!(
+        writer,
+        "Use --optional-group NAME to include a PEP 621 project optional-dependency group; repeat the option to select multiple groups."
+    )?;
+    writeln!(
+        writer,
+        "Project optional-dependency groups are separate from extras requested on individual dependencies."
     )
 }
 
@@ -611,6 +662,125 @@ mod tests {
         assert!(stderr.contains("requirements.txt"));
         assert!(stderr.contains("python_version >>>"));
         assert!(!stdout.contains("compatible Python versions:"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn project_requires_python_excludes_candidates_with_project_reason() {
+        let project = temp_project("example>=1\n");
+        fs::write(
+            project.join("pyproject.toml"),
+            "[project]\nrequires-python = '>=3.9'\n",
+        )
+        .unwrap();
+        let args = vec![
+            project.display().to_string(),
+            "--min-python".to_owned(),
+            "3.8".to_owned(),
+            "--max-python".to_owned(),
+            "3.9".to_owned(),
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let status = run(&args, &mut stdout, &mut stderr, |_| {
+            Ok(metadata(Some(">=3.7")))
+        });
+
+        let stdout = String::from_utf8(stdout).unwrap();
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert_eq!(status, 0, "{stderr}");
+        assert!(stdout.contains("Python 3.8: incompatible"));
+        assert!(stdout.contains("[project].requires-python \">=3.9\" excludes Python 3.8"));
+        assert!(stdout.contains("Python 3.9: compatible"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn cli_selects_multiple_optional_groups_and_preserves_markers() {
+        let project = temp_project("");
+        let pyproject = project.join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            r#"[project]
+dependencies = []
+
+[project.optional-dependencies]
+qa = ["optional-package; python_version >= '3.10'"]
+docs = ["docs-package[render]>=1"]
+"#,
+        )
+        .unwrap();
+        let target = target_environment_file(&project, full_target_json());
+        let args = vec![
+            project.display().to_string(),
+            "--target-environment".to_owned(),
+            target.display().to_string(),
+            "--min-python".to_owned(),
+            "3.9".to_owned(),
+            "--max-python".to_owned(),
+            "3.10".to_owned(),
+            "--optional-group".to_owned(),
+            "qa".to_owned(),
+            "--optional-group".to_owned(),
+            "docs".to_owned(),
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let status = run(&args, &mut stdout, &mut stderr, |name| {
+            Ok(PackageMetadata {
+                name: name.to_owned(),
+                latest_version: "1.0.0".to_owned(),
+                requires_python: None,
+                releases: vec![PackageRelease {
+                    version: "1.0.0".to_owned(),
+                    requires_python: Some(">=3.7".to_owned()),
+                    yanked: false,
+                    yanked_reason: None,
+                }],
+            })
+        });
+
+        let stdout = String::from_utf8(stdout).unwrap();
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert_eq!(status, 0, "{stderr}");
+        assert!(stdout.contains("optional-package"));
+        assert!(stdout.contains("docs-package"));
+        assert!(stdout.contains("not applicable (marker is false)"));
+        assert!(stdout.contains(&pyproject.display().to_string()));
+        assert!(stdout.contains("Python 3.10: compatible"));
+
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn unknown_cli_optional_group_fails_before_metadata_lookup() {
+        let project = temp_project("");
+        let pyproject = project.join("pyproject.toml");
+        fs::write(
+            &pyproject,
+            "[project]\n[project.optional-dependencies]\ndev = []\n",
+        )
+        .unwrap();
+        let args = vec![
+            project.display().to_string(),
+            "--optional-group".to_owned(),
+            "missing".to_owned(),
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let status = run(&args, &mut stdout, &mut stderr, |_| {
+            panic!("unknown group must fail before package metadata lookup")
+        });
+
+        assert_eq!(status, 1);
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(stderr.contains(&pyproject.display().to_string()));
+        assert!(stderr.contains("unknown optional-dependency group"));
 
         fs::remove_dir_all(project).unwrap();
     }

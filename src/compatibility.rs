@@ -47,6 +47,16 @@ pub struct CandidateAnalysis {
     pub dependencies: Vec<CandidateDependencyResult>,
 }
 
+/// Compatibility result for one candidate when applying project metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectCandidateAnalysis {
+    pub python_version: String,
+    pub status: CompatibilityStatus,
+    /// Project-level Python restriction, separate from dependency outcomes.
+    pub project_exclusion_reason: Option<String>,
+    pub dependencies: Vec<CandidateDependencyResult>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct PackageReleaseSelection<'a> {
     pub release: Option<&'a PackageRelease>,
@@ -409,6 +419,90 @@ pub fn analyze_python_versions(
     analyze_python_versions_in_range(dependencies, environment, &PythonVersionRange::default())
 }
 
+/// Analyzes dependencies and the project's optional PEP 440 `requires-python` constraint.
+///
+/// Uses the default Python 3.7 through 3.15 candidate range.
+pub fn analyze_project_python_versions(
+    dependencies: &[DependencyAnalysis],
+    environment: Option<&MarkerEnvironment>,
+    requires_python: Option<&str>,
+) -> Result<Vec<ProjectCandidateAnalysis>, String> {
+    analyze_project_python_versions_in_range(
+        dependencies,
+        environment,
+        &PythonVersionRange::default(),
+        requires_python,
+    )
+}
+
+/// Analyzes dependencies in `range`, intersecting candidates with project `requires-python`.
+///
+/// Candidates excluded by the project constraint remain in the result with an incompatible
+/// status and a project-specific reason, separate from dependency outcomes.
+pub fn analyze_project_python_versions_in_range(
+    dependencies: &[DependencyAnalysis],
+    environment: Option<&MarkerEnvironment>,
+    range: &PythonVersionRange,
+    requires_python: Option<&str>,
+) -> Result<Vec<ProjectCandidateAnalysis>, String> {
+    let project_specifiers = requires_python
+        .map(parse_requires_python)
+        .transpose()
+        .map_err(|error| {
+            format!("invalid project Requires-Python metadata {requires_python:?}: {error}")
+        })?;
+
+    if environment.is_none()
+        && dependencies
+            .iter()
+            .any(|analysis| analysis.dependency.marker.is_some())
+    {
+        return Err("Dependency markers require a target environment".to_owned());
+    }
+
+    range
+        .candidates()
+        .map(|(candidate, representative)| {
+            let project_exclusion_reason = match (requires_python, &project_specifiers) {
+                (Some(requirement), Some(specifiers)) => {
+                    let version =
+                        representative
+                            .parse::<pep440_rs::Version>()
+                            .map_err(|error| {
+                                format!(
+                                    "Invalid Python candidate version '{representative}': {error}"
+                                )
+                            })?;
+                    (!version_satisfies_specifiers(&version, specifiers)).then(|| {
+                        format!(
+                            "[project].requires-python {requirement:?} excludes Python {candidate}"
+                        )
+                    })
+                }
+                _ => None,
+            };
+
+            if project_exclusion_reason.is_some() {
+                return Ok(ProjectCandidateAnalysis {
+                    python_version: candidate,
+                    status: CompatibilityStatus::Incompatible,
+                    project_exclusion_reason,
+                    dependencies: Vec::new(),
+                });
+            }
+
+            let analysis =
+                analyze_candidate(dependencies, environment, &candidate, &representative)?;
+            Ok(ProjectCandidateAnalysis {
+                python_version: analysis.python_version,
+                status: analysis.status,
+                project_exclusion_reason,
+                dependencies: analysis.dependencies,
+            })
+        })
+        .collect()
+}
+
 /// Analyzes dependencies for each Python minor candidate in `range`.
 pub fn analyze_python_versions_in_range(
     dependencies: &[DependencyAnalysis],
@@ -632,7 +726,9 @@ pub fn compatible_python_versions_for_environment_in_range(
     Ok(compatible_versions)
 }
 
-fn parse_requires_python(requirement: &str) -> Result<pep440_rs::VersionSpecifiers, String> {
+pub(crate) fn parse_requires_python(
+    requirement: &str,
+) -> Result<pep440_rs::VersionSpecifiers, String> {
     if requirement.trim().is_empty() {
         return Err("specifier set cannot be empty".to_owned());
     }
@@ -721,7 +817,8 @@ fn package_version_satisfies_validated(
 mod tests {
     use super::{
         CandidateDependencyOutcome, CandidatePackageReleaseResolution, CompatibilityStatus,
-        DependencyAnalysis, DependencyResolution, PythonVersionRange, analyze_python_versions,
+        DependencyAnalysis, DependencyResolution, PythonVersionRange,
+        analyze_project_python_versions_in_range, analyze_python_versions,
         analyze_python_versions_in_range, compatible_python_versions_for_environment_in_range,
         compatible_python_versions_in_range, select_package_release,
         select_package_release_for_python,
@@ -863,6 +960,111 @@ mod tests {
 
         let error = PythonVersionRange::from_bounds(Some("3.15"), Some("3.7")).unwrap_err();
         assert!(error.contains("must not exceed"));
+    }
+
+    #[test]
+    fn project_requires_python_excludes_candidates_separately_from_dependencies() {
+        let range = PythonVersionRange::from_bounds(Some("3.7"), Some("3.10")).unwrap();
+        let candidates =
+            analyze_project_python_versions_in_range(&[], None, &range, Some(">=3.9,<3.11"))
+                .unwrap();
+
+        assert_eq!(candidates.len(), 4);
+        assert_eq!(candidates[0].python_version, "3.7");
+        assert_eq!(candidates[0].status, CompatibilityStatus::Incompatible);
+        assert!(
+            candidates[0]
+                .project_exclusion_reason
+                .as_deref()
+                .unwrap()
+                .contains("[project].requires-python")
+        );
+        assert_eq!(candidates[1].python_version, "3.8");
+        assert_eq!(candidates[1].status, CompatibilityStatus::Incompatible);
+        assert_eq!(candidates[2].python_version, "3.9");
+        assert_eq!(candidates[2].status, CompatibilityStatus::Compatible);
+        assert_eq!(candidates[2].project_exclusion_reason, None);
+        assert_eq!(candidates[3].python_version, "3.10");
+        assert_eq!(candidates[3].status, CompatibilityStatus::Compatible);
+    }
+
+    #[test]
+    fn project_requires_python_supports_exact_and_disjoint_specifiers() {
+        let range = PythonVersionRange::from_bounds(Some("3.9"), Some("3.11")).unwrap();
+        let exact =
+            analyze_project_python_versions_in_range(&[], None, &range, Some("==3.10.0")).unwrap();
+        assert_eq!(
+            exact
+                .iter()
+                .map(|candidate| candidate.status)
+                .collect::<Vec<_>>(),
+            [
+                CompatibilityStatus::Incompatible,
+                CompatibilityStatus::Compatible,
+                CompatibilityStatus::Incompatible,
+            ]
+        );
+
+        let disjoint = analyze_project_python_versions_in_range(
+            &[],
+            None,
+            &range,
+            Some(">=3.9,<3.12,!=3.10.*"),
+        )
+        .unwrap();
+        assert_eq!(
+            disjoint
+                .iter()
+                .map(|candidate| candidate.status)
+                .collect::<Vec<_>>(),
+            [
+                CompatibilityStatus::Compatible,
+                CompatibilityStatus::Incompatible,
+                CompatibilityStatus::Compatible,
+            ]
+        );
+    }
+
+    #[test]
+    fn project_and_dependency_python_exclusions_have_separate_reasons() {
+        let range = PythonVersionRange::from_bounds(Some("3.8"), Some("3.10")).unwrap();
+        let dependencies = [analysis(
+            dependency("example", None),
+            DependencyResolution::Resolved(release(Some(">=3.10"))),
+        )];
+        let candidates =
+            analyze_project_python_versions_in_range(&dependencies, None, &range, Some(">=3.9"))
+                .unwrap();
+
+        assert_eq!(candidates[0].status, CompatibilityStatus::Incompatible);
+        assert!(
+            candidates[0]
+                .project_exclusion_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("[project].requires-python"))
+        );
+        assert!(candidates[0].dependencies.is_empty());
+
+        assert_eq!(candidates[1].status, CompatibilityStatus::Incompatible);
+        assert_eq!(candidates[1].project_exclusion_reason, None);
+        assert!(matches!(
+            candidates[1].dependencies[0].outcome,
+            CandidateDependencyOutcome::Incompatible { .. }
+        ));
+
+        assert_eq!(candidates[2].status, CompatibilityStatus::Compatible);
+        assert_eq!(candidates[2].project_exclusion_reason, None);
+    }
+
+    #[test]
+    fn malformed_project_requires_python_is_an_error() {
+        let range = PythonVersionRange::from_bounds(Some("3.9"), Some("3.10")).unwrap();
+        let error =
+            analyze_project_python_versions_in_range(&[], None, &range, Some(">=3.9, ><3.10"))
+                .unwrap_err();
+
+        assert!(error.contains("invalid project Requires-Python metadata"));
+        assert!(error.contains(">=3.9, ><3.10"));
     }
 
     #[test]
