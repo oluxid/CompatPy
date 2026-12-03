@@ -2,6 +2,37 @@
 
 ---
 
+## 27.0.0 - 2026-12-03
+
+
+### Added
+
+
+- add project metadata analysis for Python compatibility
+
+- add support for configurable Python version range with CLI options
+
+
+### Documentation
+
+
+- add Conventional Commits guide for commit messages and release automation
+
+
+### Fixed
+
+
+- **BREAKING:** improve handling of Requires-Python metadata and enhance error reporting
+
+
+### Maintenance
+
+
+- dispatch using current workflow definition
+
+- pin ARM64 build to Ubuntu 24.04
+
+
 ## 26.11.0 - 2026-12-02
 
 
